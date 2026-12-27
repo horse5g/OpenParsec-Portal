@@ -61,7 +61,9 @@ public final class Settings {
     public boolean decoderCompatibility() { return sp.getBoolean("decoderCompat", false); }
     public void decoderCompatibility(boolean v) { sp.edit().putBoolean("decoderCompat", v).apply(); }
 
-    /** Show the in-session performance stats overlay (latency / FPS HUD). */
+    public boolean lowLatency() { return sp.getBoolean("lowLatency", true); }
+    public void lowLatency(boolean v) { sp.edit().putBoolean("lowLatency", v).apply(); }
+
     public boolean showStats() { return sp.getBoolean("showStats", false); }
     public void showStats(boolean v) { sp.edit().putBoolean("showStats", v).apply(); }
 

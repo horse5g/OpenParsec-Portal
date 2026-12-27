@@ -4,6 +4,8 @@ import android.app.Instrumentation;
 import android.content.Intent;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
+import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
@@ -80,6 +82,26 @@ public class SessionUiTest {
         });
     }
 
+    // Deliver only to our window. Never send a mute command to Android.
+    private void mic() {
+        for (int id : InputDevice.getDeviceIds()) {
+            InputDevice dev = InputDevice.getDevice(id);
+            if (dev == null || dev.getVendorId()!=0x054c || dev.getProductId()!=0x0ce6) continue;
+            long now = SystemClock.uptimeMillis();
+            KeyEvent key = new KeyEvent(now,now,KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_MUTE,
+                    0,0,id,113,0,InputDevice.SOURCE_KEYBOARD);
+            inst.runOnMainSync(() -> assertTrue(activity.dispatchKeyEvent(key)));
+            SystemClock.sleep(330);
+            inst.runOnMainSync(() -> {
+                assertTrue(activity.dispatchKeyEvent(KeyEvent.changeTimeRepeat(key,SystemClock.uptimeMillis(),1)));
+                assertTrue(activity.dispatchKeyEvent(KeyEvent.changeAction(key,KeyEvent.ACTION_UP)));
+            });
+            inst.waitForIdleSync();
+            return;
+        }
+        fail("Portal controller not attached");
+    }
+
     @Test public void hideAndRestore() throws Exception {
         Settings settings = new Settings(inst.getTargetContext());
         boolean stats = settings.showStats();
@@ -99,9 +121,24 @@ public class SessionUiTest {
             tap("Session controls");
             tap("Show gamepad");
             checkControls("initial",true);
-            tap("Session controls");
-            tap("Hide UI");
+            mic();
+            inst.runOnMainSync(() -> assertNotNull(find(field("root"),"Hide UI")));
+            input("keyevent DPAD_DOWN");
+            input("keyevent BUTTON_A");
             checkControls("hide",false);
+            mic();
+            inst.runOnMainSync(() -> assertNotNull(find(field("root"),"Show UI")));
+            mic();
+            inst.runOnMainSync(() -> assertNull(find(field("root"),"Show UI")));
+            checkControls("mic toggle",false);
+            mic();
+            input("tap 200 300");
+            inst.runOnMainSync(() -> assertNull(find(field("root"),"Close session menu")));
+            checkControls("outside tap",false);
+            mic();
+            input("keyevent BUTTON_B");
+            inst.runOnMainSync(() -> assertNull(find(field("root"),"Show UI")));
+            checkControls("circle",false);
             assertFalse(settings.noOverlay());
             assertTrue(settings.showStats());
             int y = field("root").getHeight()/2;

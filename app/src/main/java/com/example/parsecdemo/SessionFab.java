@@ -7,6 +7,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -14,7 +15,6 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import com.google.android.material.card.MaterialCardView;
 
 import java.util.List;
 
@@ -46,7 +46,40 @@ public final class SessionFab {
     private final FrameLayout fab;
     private List<Item> items;
     private FrameLayout menu;
+    private View scrim;
     private boolean menuOpen = false;
+    private LinearLayout menuRows;
+    private Runnable onMenuChange;
+    private int menuIndex;
+    void onMenuChange(Runnable callback) { onMenuChange=callback; }
+
+    void move(int delta) {
+        if(menuRows==null)return;
+        menuIndex=Math.max(0,Math.min(menuRows.getChildCount()-1,menuIndex+delta));
+        menuRows.getChildAt(menuIndex).requestFocusFromTouch();
+    }
+
+    boolean handleMenuKey(KeyEvent event) {
+        if(!menuOpen)return false;
+        int code=event.getKeyCode();
+        boolean down=event.getAction()==KeyEvent.ACTION_DOWN;
+        switch(code) {
+            case KeyEvent.KEYCODE_DPAD_UP:
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                if(down)move(code==KeyEvent.KEYCODE_DPAD_UP?-1:1);
+                return true;
+            case KeyEvent.KEYCODE_BUTTON_A:
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+                if(!down && !event.isCanceled())menuRows.getChildAt(menuIndex).performClick();
+                return true;
+            case KeyEvent.KEYCODE_BUTTON_B:
+            case KeyEvent.KEYCODE_BACK:
+                if(!down)hideMenu();
+                return true;
+            default: return GamepadInputHandler.isPad(event.getDevice());
+        }
+    }
 
     private static final int FAB_SIZE_DP = 56;
     private static final int EDGE_PAD_DP = 16;
@@ -67,8 +100,8 @@ public final class SessionFab {
         FrameLayout container = new FrameLayout(activity);
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.OVAL);
-        bg.setColor(MaterialUi.color(activity,
-                com.google.android.material.R.attr.colorPrimaryContainer));
+        bg.setColor(0xd4213048);
+        bg.setStroke(dp(1),0x60ffffff);
         container.setBackground(bg);
         container.setClickable(true);
         container.setFocusable(true);
@@ -76,8 +109,7 @@ public final class SessionFab {
 
         ImageView icon = new ImageView(activity);
         icon.setImageResource(R.drawable.ic_tune);
-        icon.setImageTintList(ColorStateList.valueOf(MaterialUi.color(activity,
-                com.google.android.material.R.attr.colorOnPrimaryContainer)));
+        icon.setImageTintList(ColorStateList.valueOf(ConsoleUi.WHITE));
         icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         FrameLayout.LayoutParams iconLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
@@ -133,9 +165,15 @@ public final class SessionFab {
     public void hideMenu() {
         if (menu != null) {
             root.removeView(menu);
+            root.removeView(scrim);
+            scrim = null;
             menu = null;
         }
-        menuOpen = false;
+        menuRows=null;
+        if(menuOpen) {
+            menuOpen=false;
+            if(onMenuChange!=null)onMenuChange.run();
+        }
     }
 
     private boolean onFabTouch(MotionEvent ev) {
@@ -199,7 +237,7 @@ public final class SessionFab {
         fab.setY(y);
     }
 
-    private void toggleMenu() {
+    void toggleMenu() {
         if (menuOpen) { hideMenu(); return; }
         showMenu();
     }
@@ -215,9 +253,9 @@ public final class SessionFab {
         for (final Item it : items) {
             TextView t = new TextView(activity);
             t.setText(it.label);
-            int color = it.highlight
-                    ? MaterialUi.color(activity, com.google.android.material.R.attr.colorError)
-                    : MaterialUi.color(activity, com.google.android.material.R.attr.colorOnSurface);
+            int color=it.highlight ? 0xffffada9 : ConsoleUi.WHITE;
+            t.setBackground(ConsoleUi.states(activity,0,9));
+            t.setDefaultFocusHighlightEnabled(false);
             t.setTextColor(color);
             t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
@@ -240,12 +278,21 @@ public final class SessionFab {
         FrameLayout menuContainer = new FrameLayout(activity);
         GradientDrawable menuBg = new GradientDrawable();
         menuBg.setShape(GradientDrawable.RECTANGLE);
-        menuBg.setColor(MaterialUi.color(activity,
-                com.google.android.material.R.attr.colorSurfaceContainerHigh));
-        menuBg.setCornerRadius(dp(20));
+        menuBg.setColor(0xf4111c2e);
+        menuBg.setStroke(dp(1),0x46d6e8ff);
+        menuBg.setCornerRadius(dp(14));
         menuContainer.setBackground(menuBg);
         menuContainer.addView(list, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // Catch outside taps before the stream or virtual pad sees them.
+        scrim = new View(activity);
+        scrim.setBackgroundColor(0x38010713);
+        scrim.setContentDescription("Close session menu");
+        scrim.setOnClickListener(v -> hideMenu());
+        root.addView(scrim, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        fab.bringToFront();
+        menuContainer.setClickable(true);
         menu = menuContainer;
         root.addView(menu, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -253,11 +300,17 @@ public final class SessionFab {
         menu.getViewTreeObserver().addOnGlobalLayoutListener(
             new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
             @Override public void onGlobalLayout() {
-                menu.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+                menuContainer.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+                if(menu!=menuContainer)return;
                 positionMenuAdaptive();
             }
         });
+        ConsoleUi.appear(list);
         menuOpen = true;
+        menuRows=list;
+        menuIndex=0;
+        move(0);
+        if(onMenuChange!=null)onMenuChange.run();
     }
 
     private void positionMenuAdaptive() {
@@ -265,6 +318,11 @@ public final class SessionFab {
         int rh = root.getHeight();
         int mw = menu.getWidth();
         int mh = menu.getHeight();
+        if(fab.getVisibility()!=View.VISIBLE) {
+            menu.setX(Math.max(dp(12),rw-mw-dp(30)));
+            menu.setY(Math.max(dp(10),(rh-mh)/2f));
+            return;
+        }
         float fx = fab.getX();
         float fy = fab.getY();
         int fw = fab.getWidth();

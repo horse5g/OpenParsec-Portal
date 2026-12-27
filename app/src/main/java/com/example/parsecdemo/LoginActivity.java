@@ -27,7 +27,6 @@ import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.google.android.material.button.MaterialButton;
-import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.progressindicator.CircularProgressIndicator;
 import com.google.android.material.textfield.TextInputEditText;
 import com.google.android.material.textfield.TextInputLayout;
@@ -37,7 +36,7 @@ public class LoginActivity extends AppCompatActivity {
 
     private TextInputEditText emailField;
     private TextInputEditText passwordField;
-    private MaterialButton loginButton;
+    private TextView loginButton;
     private FrameLayout root;
     private FrameLayout loadingOverlay;
     private Settings settings;
@@ -47,111 +46,81 @@ public class LoginActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         settings = new Settings(this);
 
-        root = new FrameLayout(this);
-        root.setBackgroundColor(MaterialUi.color(this, com.google.android.material.R.attr.colorSurface));
-
-        ScrollView scroll = new ScrollView(this);
+        root = ConsoleUi.scene(this,false);
+        ScrollView scroll=new ScrollView(this);
         scroll.setFillViewport(true);
-
-        LinearLayout outer = new LinearLayout(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout outer=new LinearLayout(this);
         outer.setOrientation(LinearLayout.VERTICAL);
-        outer.setGravity(Gravity.CENTER);
-        outer.setPadding(dp(24), dp(24), dp(24), dp(24));
-
-        LinearLayout form = new LinearLayout(this);
+        outer.setGravity(Gravity.CENTER_VERTICAL);
+        int width=getResources().getDisplayMetrics().widthPixels;
+        int side=Math.min(dp(91),width/12);
+        outer.setPadding(side,dp(42),side,dp(32));
+        LinearLayout form=new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
-        form.setGravity(Gravity.CENTER_HORIZONTAL);
-
-        // Centered logo + "OpenParsec" wordmark (logo_shadow.png from OpenParsec assets)
-        ImageView logo = new ImageView(this);
-        logo.setImageResource(R.drawable.parsec_logo);
-        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(96), dp(96));
-        logoLp.bottomMargin = dp(8);
-        form.addView(logo, logoLp);
-
-        ImageView wordmark = new ImageView(this);
-        wordmark.setImageResource(R.drawable.openparsec_wordmark);
-        wordmark.setAdjustViewBounds(true);
-        LinearLayout.LayoutParams wmLp = new LinearLayout.LayoutParams(
-                dp(240), ViewGroup.LayoutParams.WRAP_CONTENT);
-        wmLp.bottomMargin = dp(32);
-        wmLp.gravity = Gravity.CENTER_HORIZONTAL;
-        form.addView(wordmark, wmLp);
+        LinearLayout logoLine=new LinearLayout(this);
+        logoLine.setGravity(Gravity.CENTER_VERTICAL);
+        logoLine.addView(ConsoleUi.icon(this,R.drawable.parsec_logo,0,"OpenParsec",null),dp(36),dp(36));
+        TextView brand=ConsoleUi.text(this,"OpenParsec",18,ConsoleUi.WHITE);
+        brand.setPadding(dp(10),0,0,0);
+        logoLine.addView(brand);
+        form.addView(logoLine);
+        TextView title=ConsoleUi.text(this,"Sign in to Parsec",34,ConsoleUi.WHITE);
+        title.setTypeface(Typeface.create("sans-serif-light",0));
+        title.setPadding(0,dp(27),0,dp(12));
+        form.addView(title);
 
         emailField = new TextInputEditText(this);
         emailField.setText(settings.lastEmail());
         TextInputLayout emailLayout = MaterialUi.textField(this, "Email", emailField,
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        styleInput(emailLayout,emailField);
         form.addView(emailLayout, stackLp());
 
         passwordField = new TextInputEditText(this);
         TextInputLayout passwordLayout = MaterialUi.textField(this, "Password", passwordField,
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         passwordLayout.setEndIconMode(TextInputLayout.END_ICON_PASSWORD_TOGGLE);
+        styleInput(passwordLayout,passwordField);
         form.addView(passwordLayout, stackLp());
 
-        loginButton = new MaterialButton(this);
-        loginButton.setText("Log in");
-        loginButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        loginButton.setOnClickListener(v -> authenticate(""));
-        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
-        btnLp.topMargin = dp(16);
-        form.addView(loginButton, btnLp);
-
-        LinearLayout.LayoutParams formLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        formLp.gravity = Gravity.CENTER;
-        outer.addView(form, formLp);
-        form.getLayoutParams().width = Math.min(
-                getResources().getDisplayMetrics().widthPixels - dp(48), dp(420));
-
+        passwordField.setOnEditorActionListener((v,id,e)->{
+            if(id!=android.view.inputmethod.EditorInfo.IME_ACTION_DONE) return false;
+            authenticate("");return true;
+        });
+        loginButton=ConsoleUi.pill(this,"Sign in",()->authenticate(""));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(194),dp(48));
+        lp.topMargin=dp(25);
+        form.addView(loginButton,lp);
+        TextView credits=buildCreditsView();
+        credits.setPadding(0,dp(34),0,dp(6));credits.setGravity(Gravity.START);
+        form.addView(credits);
+        form.addView(ConsoleUi.text(this,BuildConfig.VERSION_NAME,12,ConsoleUi.SOFT));
+        outer.addView(form,Math.min(width-side*2,dp(365)),ViewGroup.LayoutParams.WRAP_CONTENT);
         scroll.addView(outer);
-        root.addView(scroll, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        // Accreditation footer + version pinned to the bottom of the screen.
-        LinearLayout footer = new LinearLayout(this);
-        footer.setOrientation(LinearLayout.VERTICAL);
-        footer.setGravity(Gravity.CENTER_HORIZONTAL);
-        footer.addView(buildCreditsView());
-
-        TextView version = new TextView(this);
-        version.setText("v" + BuildConfig.VERSION_NAME);
-        version.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        version.setTextColor(MaterialUi.color(this,
-                com.google.android.material.R.attr.colorOnSurfaceVariant));
-        version.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams vLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        vLp.topMargin = dp(6);
-        footer.addView(version, vLp);
-
-        FrameLayout.LayoutParams credLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        credLp.bottomMargin = dp(16);
-        credLp.leftMargin = dp(24);
-        credLp.rightMargin = dp(24);
-        root.addView(footer, credLp);
-
-        // Soft keyboard handling: the manifest sets windowSoftInputMode=adjustPan
-        // for this activity so the form pans up over the footer when the IME
-        // opens, instead of adjustResize which would shrink the layout and
-        // squish the bottom-anchored footer into the inputs.
-
+        root.addView(scroll,-1,-1);
+        TextView test=ConsoleUi.text(this,"Test controller",15,ConsoleUi.WHITE);
+        test.setGravity(Gravity.CENTER);
+        test.setBackground(ConsoleUi.states(this,0x24273752,32));
+        ConsoleUi.interactive(test);
+        test.setOnClickListener(v -> startActivity(new Intent(this,ControllerCheckActivity.class)));
+        FrameLayout.LayoutParams testLp=new FrameLayout.LayoutParams(dp(156),dp(46),Gravity.TOP|Gravity.END);
+        testLp.topMargin=dp(18); testLp.rightMargin=side;
+        root.addView(test,testLp);
         setContentView(root);
+        ConsoleUi.appear(form);
+    }
 
-        // Official updates target a different package and signing certificate.
-        MaterialButton test = new MaterialButton(this, null,
-                com.google.android.material.R.attr.materialButtonOutlinedStyle);
-        test.setText("Test controller");
-        test.setOnClickListener(v -> startActivity(new android.content.Intent(this, ControllerCheckActivity.class)));
-        FrameLayout.LayoutParams testLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(52), Gravity.TOP | Gravity.END);
-        testLp.topMargin = dp(14);
-        testLp.rightMargin = dp(20);
-        root.addView(test, testLp);
+    private void styleInput(TextInputLayout layout,TextInputEditText field) {
+        field.setTextColor(ConsoleUi.WHITE);
+        layout.setBoxBackgroundColor(0x48121c2c);
+        android.content.res.ColorStateList colors=new android.content.res.ColorStateList(
+            new int[][]{{android.R.attr.state_focused},{}},new int[]{ConsoleUi.WHITE,ConsoleUi.SOFT});
+        layout.setBoxStrokeColorStateList(colors);
+        layout.setDefaultHintTextColor(colors);
+        layout.setHintTextColor(colors);
+        layout.setEndIconTintList(colors);
+        layout.setBoxCornerRadii(dp(8),dp(8),dp(8),dp(8));
     }
 
     private TextView buildCreditsView() {
@@ -170,7 +139,7 @@ public class LoginActivity extends AppCompatActivity {
         int start2 = line1Prefix.length() + line1Author.length() + 1 /*\n*/ + line2Prefix.length();
         int end2   = start2 + line2Author.length();
 
-        int linkColor = MaterialUi.color(this, com.google.android.material.R.attr.colorPrimary);
+        int linkColor = ConsoleUi.WHITE;
         s.setSpan(makeLink(openParsecUrl), start1, end1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         s.setSpan(new ForegroundColorSpan(linkColor), start1, end1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         s.setSpan(makeLink(androidPortUrl), start2, end2, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -181,7 +150,7 @@ public class LoginActivity extends AppCompatActivity {
         t.setMovementMethod(LinkMovementMethod.getInstance());
         t.setGravity(Gravity.CENTER);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        t.setTextColor(MaterialUi.color(this, com.google.android.material.R.attr.colorOnSurfaceVariant));
+        t.setTextColor(ConsoleUi.SOFT);
         t.setLineSpacing(dp(2), 1f);
         return t;
     }
@@ -216,19 +185,20 @@ public class LoginActivity extends AppCompatActivity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
-        box.setBackground(MaterialUi.surfaceContainer(this, dp(24)));
+        box.setBackground(ConsoleUi.shape(this,0xff142137,18,0x36ffffff));
         int p = dp(28);
         box.setPadding(p, p, p, p);
 
         CircularProgressIndicator spin = new CircularProgressIndicator(this);
         spin.setIndeterminate(true);
         spin.setIndicatorSize(dp(40));
+        spin.setIndicatorColor(ConsoleUi.BLUE);
         box.addView(spin, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         TextView t = new TextView(this);
         t.setText(text);
-        t.setTextColor(MaterialUi.color(this, com.google.android.material.R.attr.colorOnSurface));
+        t.setTextColor(ConsoleUi.WHITE);
         t.setGravity(Gravity.CENTER);
         t.setPadding(0, dp(12), 0, 0);
         box.addView(t);
@@ -249,30 +219,21 @@ public class LoginActivity extends AppCompatActivity {
     }
 
     private void showAlert(String title, String message) {
-        new MaterialAlertDialogBuilder(this)
-                .setTitle(title)
-                .setMessage(message)
-                .setPositiveButton("OK", null)
-                .show();
+        new ConsoleUi.Sheet(this).prompt(title,message,null,"OK",null);
     }
 
+    @Override public boolean dispatchKeyEvent(android.view.KeyEvent e) {
+        return ConsoleUi.Sheet.handle(this,e) || super.dispatchKeyEvent(e);
+    }
     private void promptTfa() {
         final TextInputEditText tfaInput = new TextInputEditText(this);
         tfaInput.setInputType(InputType.TYPE_CLASS_NUMBER);
         TextInputLayout layout = MaterialUi.textField(this, "Authenticator code", tfaInput,
                 InputType.TYPE_CLASS_NUMBER);
-        androidx.appcompat.app.AlertDialog dialog = new MaterialAlertDialogBuilder(this)
-                .setTitle("Two-factor authentication")
-                .setMessage("Enter the code from your authenticator app")
-                .setView(layout)
-                .setPositiveButton("Submit", (d, w) -> authenticate(tfaInput.getText().toString().trim()))
-                .setNegativeButton("Cancel", null)
-                .show();
-        if (dialog != null && dialog.getWindow() != null) {
-            dialog.getWindow().setSoftInputMode(
-                    WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
-        }
-        tfaInput.requestFocus();
+        styleInput(layout,tfaInput);
+        new ConsoleUi.Sheet(this).prompt("Two-factor authentication","Enter the code from your authenticator app.",
+                layout,"Submit",()->authenticate(tfaInput.getText().toString().trim()));
+        tfaInput.requestFocusFromTouch();
         tfaInput.post(() -> {
             android.view.inputmethod.InputMethodManager imm =
                     (android.view.inputmethod.InputMethodManager)
@@ -300,6 +261,7 @@ public class LoginActivity extends AppCompatActivity {
                 catch (Exception e) { error = e; return null; }
             }
             @Override protected void onPostExecute(ParsecApi.AuthResult r) {
+                if(isDestroyed() || isFinishing())return;
                 hideLoading();
                 if (error != null) {
                     showAlert("Login Failed", "Network error: " + error.getMessage());

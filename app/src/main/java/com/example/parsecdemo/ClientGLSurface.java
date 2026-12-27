@@ -2,6 +2,7 @@ package com.example.parsecdemo;
 
 import android.content.Context;
 import android.opengl.GLSurfaceView;
+import android.opengl.EGL14;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
@@ -26,6 +27,56 @@ public class ClientGLSurface extends GLSurfaceView {
     }
 
     private Parsec parsec;
+    private final StreamAudioPump audioPump = new StreamAudioPump(() -> {
+        try {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);
+        } catch (SecurityException ignored) { /* Keep the regular Java priority. */ }
+    });
+    private final VideoPacer pacer = new VideoPacer();
+    private volatile boolean lowLatency = true;
+    private boolean initialized, paused, ticking;
+    private final android.view.Choreographer clock = android.view.Choreographer.getInstance();
+    private final android.view.Choreographer.FrameCallback tick = new android.view.Choreographer.FrameCallback() {
+        @Override public void doFrame(long timeNanos) {
+            if (!ticking) return;
+            // GLSurfaceView coalesces requests if the GPU is still busy.
+            requestRender();
+            clock.postFrameCallback(this);
+        }
+    };
+
+    public void setLowLatency(boolean enabled) {
+        lowLatency = enabled;
+        syncPacing();
+    }
+
+    public long peakGapMs() { return pacer.peakGapMs(); }
+
+    private void syncPacing() {
+        if (!initialized) return;
+        boolean active = !paused && parsecAlive;
+        if (active) audioPump.start(parsec::clientPollAudio);
+        else audioPump.stop();
+        setRenderMode(active && !lowLatency ? RENDERMODE_CONTINUOUSLY : RENDERMODE_WHEN_DIRTY);
+        boolean needed = active && lowLatency;
+        if (needed == ticking) return;
+        ticking = needed;
+        if (needed) clock.postFrameCallback(tick);
+        else clock.removeFrameCallback(tick);
+    }
+
+    @Override public void onPause() {
+        paused = true;
+        syncPacing();
+        super.onPause();
+    }
+
+    @Override public void onResume() {
+        super.onResume();
+        paused = false;
+        syncPacing();
+    }
+
     private final Object parsecLock = new Object();
     private volatile boolean parsecAlive = false;
 
@@ -225,10 +276,13 @@ public class ClientGLSurface extends GLSurfaceView {
     public boolean isZoomEnabled() { return zoomEnabled; }
 
     public void setParsec(Parsec parsec) {
+        audioPump.stop();
         synchronized (parsecLock) {
             this.parsec = parsec;
             this.parsecAlive = parsec != null;
+            pacer.reset();
         }
+        syncPacing();
     }
 
     public void setTrackpadListener(TrackpadListener l) {
@@ -357,8 +411,10 @@ public class ClientGLSurface extends GLSurfaceView {
     public void renderInit() {
         setEGLContextClientVersion(2);
         setRenderer(new Renderer() {
+            private int lastInterval = -1;
             @Override public void onSurfaceCreated(GL10 gl10, javax.microedition.khronos.egl.EGLConfig eglConfig) {}
             @Override public void onSurfaceChanged(GL10 gl10, int width, int height) {
+                lastInterval = -1;
                 surfaceWidth = width;
                 surfaceHeight = height;
                 if (cursorX == 0f && cursorY == 0f) {
@@ -373,24 +429,37 @@ public class ClientGLSurface extends GLSurfaceView {
             @Override public void onDrawFrame(GL10 gl10) {
                 synchronized (parsecLock) {
                     if (!parsecAlive || parsec == null) return;
-                    parsec.clientPollAudio();
+                    // With Choreographer already pacing submissions, allow
+                    // the Portal compositor to replace a pending stale buffer.
+                    // Keep the normal blocking interval for continuous mode.
+                    boolean paced = lowLatency;
+                    int interval = paced && android.os.Build.DEVICE.equals("bengal_515") ? 0 : 1;
+                    if (interval != lastInterval) {
+                        if (!EGL14.eglSwapInterval(EGL14.eglGetCurrentDisplay(), interval))
+                            android.util.Log.w("PortalTiming", "Default EGL pacing retained");
+                        lastInterval = interval;
+                    }
+                    long start = System.nanoTime();
+                    pacer.begin(start, paced);
                     // Drain client events (cursor mode, rumble, host clipboard)
                     // once per frame; the UI-thread IO pump reads the results.
                     parsec.clientPollEvents();
-                    parsec.clientGLRenderFrame();
+                    boolean fresh;
+                    int draws = 0;
+                    do {
+                        fresh = parsec.clientGLRenderFrame();
+                        if (++draws == 1 && fresh) framesRendered++;
+                    } while (pacer.another(fresh, draws, System.nanoTime() - start));
                 }
-                framesRendered++; // for the stats-overlay FPS estimate
             }
         });
-        setRenderMode(RENDERMODE_CONTINUOUSLY);
+        initialized = true;
+        syncPacing();
         setPreserveEGLContextOnPause(true);
     }
 
     public void shutdown() {
-        synchronized (parsecLock) {
-            parsecAlive = false;
-            parsec = null;
-        }
+        setParsec(null);
     }
 
     @Override
@@ -464,7 +533,7 @@ public class ClientGLSurface extends GLSurfaceView {
      *  generate one release + one press, never a stuck button. */
     private int lastMouseButtons = 0;
 
-    /** Monotonic count of rendered frames; the stats overlay diffs this each
+    /** Monotonic count of draws with fresh video; the stats overlay diffs this each
      *  second to estimate FPS. */
     private volatile long framesRendered = 0;
     public long framesRenderedSnapshot() { return framesRendered; }

@@ -1,11 +1,13 @@
-OpenParsec Portal  |  DualSense passthrough  |  Windows x64
+OpenParsec Portal  |  DualSense passthrough  |  Windows x64  |  HID only
 
 Upgrading on a paired PC
 
 Close the previous helper. Copy PortalDualSense.exe to a new folder and
 double-click it under the same Windows account. It automatically reconnects
 using your existing pairing and saved Portal address. No separate DLL is
-needed. Keep the helper open while playing.
+needed. Keep the helper open while playing. Check for "HID only" in the
+startup banner. This version exposes no Windows audio devices. If the old
+helper changed your output, reselect your normal playback device in Windows.
 
 One-time setup on the Windows gaming PC
 
@@ -25,8 +27,8 @@ One-time setup on the Windows gaming PC
    close both screens and retry on a trusted network.
 5. Wait for DualSense connected. While that page is open, the PC receives
    live controller input. Run joy.cpl on Windows and look for a new Wireless
-   Controller. Close the pairing page. The controller will disconnect until
-   you enter a stream. Keep the helper running.
+   Controller. Close the pairing page. The controller stays attached and
+   idle until you enter a stream. Keep the helper running.
 
 Playing
 
@@ -34,10 +36,18 @@ Leave Built-in controller and Use in games on. Connect to THIS PC in the
 OpenParsec Portal app. Wait for DualSense connected before launching the
 game. For games with native DualSense support, disable Steam Input for that
 game if it is converting the pad to XInput. Enable adaptive triggers in the
-game. Some games only detect controllers on startup. Check the PC's default
-audio output if Windows switches to the controller audio device.
+game. Some games only detect controllers on startup. OpenParsec Portal
+0.2.1-portal.6 keeps the controller attached with neutral inputs while
+the shade or in-session settings take focus. Leaving the app disconnects it.
 
-On later launches, start PortalDualSense.exe and leave the window running.
+For games that only check for a controller at startup, start the paired
+helper first. Wait for "Controller ready" and check joy.cpl before starting
+the game. Keep the helper open even when you leave OpenParsec. The Windows
+controller stays attached across stream restarts and Wi-Fi interruptions.
+Held inputs release after a brief gap. Reconnecting reuses that same device.
+Closing the helper or restarting the PC removes the device. Games without
+hotplug support may then need a restart.
+
 Ctrl+C exits. The helper retries when the Portal is unavailable and connects
 when the DualSense page or a stream is in front. If the Portal IP changes,
 run PortalDualSense.exe --address and enter the new IP shown on the Portal.
@@ -67,7 +77,9 @@ Troubleshooting
 * A fresh Portal app installation has a new identity. Use PortalDualSense.exe
   --pair and Pair PC on the Portal. Forget PC removes the PC pin on the Portal.
   Keep %LOCALAPPDATA%\OpenParsecPortal private. It holds this PC's identity.
-* The helper uses libVIIPER v1.0.1 under GPL-3.0.
+* The helper uses libVIIPER v1.0.1 under GPL-3.0 with a controller-only
+  interface list. The original source archive and build-hid.ps1 in the
+  package document the modification.
   https://github.com/DualSenseClient/VIIPER/tree/v1.0.1
   See LICENSE, licenses.txt and the included helper source. The --test-bus
   flag is a developer check that omits Windows driver attachment.

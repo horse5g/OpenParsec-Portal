@@ -5,6 +5,82 @@ This build installs as **OpenParsec Portal** (`com.psportal.openparsec`).
 It has its own login, preferences and local signing key. Upstream update
 prompts are disabled because those releases target the original package.
 
+## Short audio gaps (portal.10–11)
+
+The audio reader requests Android audio priority and polls every 2 ms.
+The 48 kHz playback rate, 2,880-frame stereo ring and Android mixer
+capacity are unchanged. The writer checks the playback head when input
+stalls. If less than one mixer period remains, it waits until close
+to the next mixer deadline and covers only the shortfall. Starting with
+.11, the writer matches the last 2 ms against up to 24 ms of already
+submitted stereo samples in RAM. A close match supplies a brief
+continuation that fades to silence within 20 ms. A weak match fades out
+over 2 ms. A returning packet crossfades back in. No extra audio is
+queued in advance. The writer stops filling after 150 ms without input. The next 200 ms of catch-up can skip
+stale samples only above three mixer periods, up to the amount replaced.
+
+PortalPlayback logs the longest input gap in milliseconds, cumulative
+underruns and interval totals in frames for overflow, gap coverage and
+late samples removed. No sound is recorded. PortalAudioTest exercises
+steady playback, an omitted block, a late burst, volume and route recovery
+using silence on the wired output.
+
+## Playback timing (portal.8–9)
+
+On the Portal, .9 requests an EGL swap interval of zero only in paced
+mode. Android's display callback still limits rendering. The audio mixer
+blends up to 2 ms of samples when resuming after a reported underrun or
+when skipping stale samples from a full ring. This cannot recover missing
+audio packets. DisplayTimingTest compares swap intervals and draw offsets
+with an isolated GL workload. Check timing on a live stream separately.
+
+**Low Latency Video** paces GL requests with Android's display clock. After
+missed refreshes on the 60 Hz Portal, the renderer can take up to two extra
+nonblocking draws before swapping. It stops on the first repeat or once
+4 ms of wall time has elapsed before the next draw. Turning the option off
+restores continuous rendering. Neither mode changes the host display settings.
+
+Audio polling runs on a separate session thread every 5 ms with at most
+four nonblocking SDK polls per pass. The existing bounded stereo ring and
+48 kHz mixer are unchanged. Pause and disconnect join the reader before
+releasing native resources. The PortalTiming log contains numeric performance
+samples and mode flags only. A frame counts toward FPS when the SDK reports
+new video, at most once per swap. These measurements exclude host input and
+panel scanout and cannot measure end-to-end latency.
+
+Run StreamPacingTest for timing limits and StreamPlaybackTest for a simulated
+180 ms video stall, pause/resume and detach on a real GL surface.
+
+## Console interface (portal.7)
+
+The launcher, sign-in and controller pages use a shared procedural backdrop.
+On Android 13 and later a runtime shader draws the gradient ribbons. Earlier
+versions use a linear gradient. Particle drawing pauses when hidden and
+respects the system animation setting. The in-stream panel uses a static
+scrim to keep menu animation off the streaming path.
+
+During a session the Portal's mic-mute button toggles the menu, including
+when the floating button is hidden. The shortcut accepts the controller's
+Android mute key and the DualSense USB report. OpenParsec filters the mute
+bit from passthrough and sends neutral reports while the menu is open.
+Use the D-pad or left stick to move, Cross to select and Circle to close.
+OpenParsec does not set Android's microphone state. Check the hardware
+indicator before relying on mute.
+
+Run `ConsoleTest` in the separate debug package to exercise launcher navigation,
+computer details, graphics options, login and the controller preview. It uses
+offline test data. `SessionUiTest` checks the floating menu and gesture controls.
+
+## Controller continuity and host audio (portal.6)
+
+Use the Windows helper with **HID only** in its banner. It creates one
+gamepad interface and omits the USB speaker and microphone. The helper owns
+the controller from pairing until exit. Temporary overlays and report gaps
+send neutral controls. A disconnected client releases all controls while
+Windows retains the same device. Start the helper before starting games
+that enumerate controllers once. Use `--check` to test the USB descriptors,
+input, release and resume cycles, and trigger feedback locally.
+
 ## Audio recovery (portal.5)
 
 OpenParsec uses Android's regular media mixer. On the Portal the low-latency
@@ -49,7 +125,7 @@ describes the USB-connected Windows client requirements for its full feature set
 Open **Settings → Controller → DualSense passthrough** or open **DualSense**
 from the controller checker. Pairing is off by default. The Portal listens
 on its private wlan0 address on TCP 48627 only while pairing or while a paired
-link is enabled on this page or in a focused stream. Each end pins the other
+link is enabled on this page or in a resumed stream. Each end pins the other
 certificate after you compare the displayed codes and confirm on both devices.
 The helper's USB/IP service listens only on the PC loopback address.
 
@@ -65,7 +141,7 @@ Run it under the same Windows user to reconnect to the saved Portal automaticall
 Use `--address` to change the address without resetting pairing. Use `--check`
 for a local library and virtual bus test without a Portal or Windows driver.
 
-Build the Windows package with PowerShell 7 and the .NET 10 or 11 SDK using
+See the [Windows build prerequisites](README.md#windows-helper) before running
 `./host/build.ps1`. To check the transport without a Windows kernel driver,
 run the helper with `--test-bus`, pair it on the controller page, then run
 `python host/test_usb.py`. The test applies brief light resistance. On the

@@ -35,17 +35,23 @@ static class Program
         }
     }
 
-    static async Task StreamPad(SslStream tls, bool probe, CancellationToken token) {
-        using var pad = new VirtualPad(!probe);
+    static async Task WatchInput(VirtualPad pad, CancellationToken token) {
+        using var timer=new PeriodicTimer(TimeSpan.FromMilliseconds(80));
+        while (await timer.WaitForNextTickAsync(token)) pad.ReleaseInput(onlyIfStale:true);
+    }
+
+    static async Task StreamPad(SslStream tls, VirtualPad pad, bool probe, CancellationToken token) {
         using var life = CancellationTokenSource.CreateLinkedTokenSource(token);
         await tls.WriteAsync(new byte[]{1}, token);
+        pad.ClearFeedback();
+        var watch = WatchInput(pad, life.Token);
         var effects = Send(tls, pad, life.Token);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(life.Token);
         bool first = true;
         byte[] report = new byte[64];
         try {
-            while (!effects.IsCompleted) {
-                timeout.CancelAfter(2000);
+            while (!effects.IsCompleted && !watch.IsCompleted) {
+                timeout.CancelAfter(3000);
                 await tls.ReadExactlyAsync(report, timeout.Token);
                 pad.Report(report);
                 if (first) {
@@ -54,15 +60,17 @@ static class Program
                     first = false;
                 }
             }
-            await effects;
+            if (watch.IsCompleted) await watch;
+            else await effects;
         } finally {
             life.Cancel();
-            try { await effects; } catch (OperationCanceledException) {}
+            try { await Task.WhenAll(effects,watch); } catch (OperationCanceledException) {}
+            finally { pad.ReleaseInput(); }
         }
     }
 
     static async Task Connect(IPAddress ip, X509Certificate2 pc, string? pin, string pinPath,
-                              Action rememberAddress, bool probe, CancellationToken token) {
+                              Action rememberAddress, VirtualPad? pad, bool probe, CancellationToken token) {
         using var socket = new TcpClient { NoDelay=true };
         using var handshake = CancellationTokenSource.CreateLinkedTokenSource(token);
         handshake.CancelAfter(5000);
@@ -95,17 +103,18 @@ static class Program
             Console.WriteLine("Paired. Keep this window open during play.");
             return;
         }
-        if (pin == null) throw new AuthenticationException("Tap Pair PC first.");
+        if (pin == null || pad == null) throw new AuthenticationException("Tap Pair PC first.");
         rememberAddress();
-        await StreamPad(tls, probe, token);
+        await StreamPad(tls, pad, probe, token);
     }
 
     static async Task<int> Main(string[] args) {
-        Console.WriteLine("OpenParsec Portal  |  DualSense passthrough");
+        Console.WriteLine("OpenParsec Portal  |  DualSense passthrough  |  HID only");
         try {
             if (args.Contains("--check")) {
                 using var pad = new VirtualPad(false);
-                Console.WriteLine("OK. Loaded libVIIPER and created a local DualSense test bus.");
+                await UsbCheck.Verify(pad);
+                Console.WriteLine("OK. One HID interface, no USB audio. Input, idle, resume and trigger feedback passed.");
                 Console.WriteLine("This test does not attach a Windows driver or connect to a Portal.");
                 return 0;
             }
@@ -114,7 +123,9 @@ static class Program
             Console.Error.WriteLine("Windows could not load the bundled x64 controller library.");
             Console.Error.WriteLine("Check that Windows can write to your temporary folder and review Windows Security protection history.");
             Console.Error.WriteLine(e.Message);
-        } catch (Exception e) when (e is IOException or UnauthorizedAccessException or CryptographicException) {
+        } catch (OperationCanceledException) when (args.Contains("--check")) {
+            Console.Error.WriteLine("USB self-test timed out.");
+        } catch (Exception e) when (e is IOException or UnauthorizedAccessException or CryptographicException or SocketException) {
             Console.Error.WriteLine(e.Message);
         }
         if (!Console.IsInputRedirected && !args.Contains("--check")) {
@@ -170,9 +181,17 @@ static class Program
         Console.CancelKeyPress += (_,e) => { e.Cancel = true; Exit.Cancel(); };
         Console.WriteLine(savedPin != null ? "Waiting for Portal. Ctrl+C to exit." : "Tap Pair PC on the Portal.");
         string lastError = "";
-        while (!Exit.IsCancellationRequested) {
+        // USB lifetime belongs to the helper, not the TLS connection. Games
+        // that enumerate devices at launch keep the same controller handle.
+        VirtualPad? pad=null;
+        try {
+          while (!Exit.IsCancellationRequested) {
+            if (savedPin!=null && pad==null) {
+                pad=new VirtualPad(!probe);
+                Console.WriteLine("Controller ready. Keep this window open for the entire game.");
+            }
             try {
-                await Connect(ip,pc,savedPin,pin,RememberAddress,probe,Exit.Token);
+                await Connect(ip,pc,savedPin,pin,RememberAddress,pad,probe,Exit.Token);
                 if (!Exit.IsCancellationRequested) savedPin = File.ReadAllText(pin).Trim();
                 lastError = "";
             } catch (Exception e) when (e is IOException or SocketException or AuthenticationException or OperationCanceledException) {
@@ -184,7 +203,8 @@ static class Program
                 lastError = status;
             }
             await Task.Delay(900);
-        }
+          }
+        } finally { pad?.Dispose(); }
         return 0;
     }
 

@@ -129,7 +129,12 @@ Java_parsec_bindings_Parsec_clientPollAudio(JNIEnv *env, jobject instance)
     Parsec *parsec = getPointer(env, instance, "parsec");
     struct aaudio *aaudio = getPointer(env, instance, "aaudio");
 
-    ParsecClientPollAudio(parsec, aaudio_play, 0, aaudio);
+    // Bound each nonblocking pass. After a scheduling gap feed recent
+    // samples to the bounded PCM ring instead of waiting for video swaps.
+    if (!parsec || !aaudio) return;
+    for (int i = 0; i < 4; ++i) {
+        if (ParsecClientPollAudio(parsec, aaudio_play, 0, aaudio) != PARSEC_OK) break;
+    }
 }
 
 JNIEXPORT void JNICALL
@@ -147,11 +152,11 @@ Java_parsec_bindings_Parsec_clientSetDimensions(JNIEnv *env, jobject instance,
     ParsecClientSetDimensions(parsec, (uint32_t) x, (uint32_t) y, 1.0f);
 }
 
-JNIEXPORT void JNICALL
+JNIEXPORT jboolean JNICALL
 Java_parsec_bindings_Parsec_clientGLRenderFrame(JNIEnv *env, jobject instance)
 {
     Parsec *parsec = getPointer(env, instance, "parsec");
-    ParsecClientGLRenderFrame(parsec, 0);
+    return parsec && ParsecClientGLRenderFrame(parsec, 0) == PARSEC_OK ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jint JNICALL

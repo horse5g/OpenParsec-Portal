@@ -2,20 +2,36 @@
 
 An unofficial Android client for streaming a Parsec host to a **PlayStation Portal**. This fork of [OpenParsec for Android](https://github.com/nomadsgalaxy/OpenParsec) adds support for the Portal’s built-in controls, wired audio and optional DualSense adaptive triggers.
 
-**Current source** · `0.2.1-portal.5` · Android ARM64 · `com.psportal.openparsec`
+**Current source** · `0.2.1-portal.11` · Android ARM64 · `com.psportal.openparsec`
 
 You’ll need a Portal that can already install Android apps and a PC set up as a Parsec host. The project includes the Android client and an optional Windows x64 helper. Portal Tools is a separate companion app.
+
+## Navigate the launcher
+
+Choose a computer in the horizontal row with the D-pad or touch. Press Cross
+on the selected tile or choose **Connect** to start streaming. The **•••**
+button shows the computer owner, last refresh time and stream settings.
+The tiles after the divider open the controller test, DualSense pairing
+and graphics settings. L1 and R1 switch between Computers and Friends.
+Use Circle to back out of a panel.
+
+The menu draws moving gradients and particles directly on the device.
+The animated background stays out of the live video. Open **Settings**
+to browse categories on the left and change their options on the right.
 
 ## What changed
 
 | Feature | How to use it |
 | --- | --- |
+| Low Latency Video | Under **Settings → Graphics**, the default mode times draws to the display refresh and catches up after a stall. Switch it off to compare continuous rendering. Audio polling runs independently in both modes. |
+| Performance stats | FPS counts fresh video frames submitted by the client. Peak draw gap is the longest interval between draw calls during a sample. Ping, decode and encode times come from Parsec. |
 | Built-in controller | Open **Test controller** before signing in, or go to **Settings → Controller → Test controller**. Check both sticks, the D-pad, buttons and analog triggers locally. |
 | Combined touch and physical input | In standard mode both control the same player. Touch takes priority on an axis until you release it. |
 | Adaptive triggers | Pair the [Windows helper](host/README.txt) under **Settings → Controller → DualSense passthrough**. Supported games can send L2 and R2 effects back to the Portal. |
-| Hide UI | Open the floating session menu and tap **Hide UI**. Swipe inward from either side or press Back once to restore the controls. A four-finger tap also restores and resets the overlays. |
+| Session menu | Press the Portal’s **mic-mute** button during a session, even with the controls hidden. Navigate with the D-pad or left stick, select with Cross, and close with Circle or mic-mute. |
+| Hide UI | Choose **Hide UI** in the session menu. Choose **Show UI**, swipe inward from either side or press Back once to restore the controls. A four-finger tap also restores and resets the overlays. |
 | Headphone routing | The client prefers the wired jack, then an external USB audio device, then Android’s default output. It skips the internal controller and PlayStation Link adapter when selecting USB headphones. |
-| Audio recovery | The player uses Android’s regular mixer and a dedicated playback thread. It drops stale audio on output changes and reopens playback after repeated write timeouts. |
+| Audio recovery | The player uses Android’s regular mixer and a dedicated playback thread. It fades short gaps, discards stale catch-up samples when the mixer is full and reopens playback after repeated write timeouts. |
 | Fine volume | With Portal Tools, use **Quick Controls → OpenParsec Volume** or the stream slider in the shade. There are 64 gain steps plus mute. Hardware buttons still change Android media volume. |
 
 The client retains upstream’s touchpad and direct-touch modes, draggable mouse controls, keyboard shortcuts and display settings. It has a separate login and preferences from upstream. Upstream APK update prompts are disabled.
@@ -36,6 +52,8 @@ This mode needs a Windows x64 host, a private LAN and a compatible Portal with r
 1. Build the helper below and follow the [driver and pairing instructions](host/README.txt).
 2. On the Portal, open **Settings → Controller → DualSense passthrough → Pair PC**. Start `PortalDualSense.exe` on the gaming PC and enter the address shown on the Portal.
 3. Compare all three code groups and confirm on both devices only if they match. Enable **Use in games** and leave the helper running. Later launches reconnect automatically. Use `--address` if the Portal’s IP changes.
+
+**Start the paired helper before launching the game.** Wait for **Controller ready** and leave the helper open. It keeps the same virtual controller attached across streaming sessions and network interruptions. The shade and in-stream settings pause input. Closing the helper removes the controller. The new **HID only** build adds no Windows playback or recording devices.
 
 While linked, the app suspends the standard gamepad and touch pad to prevent duplicate input. Standard input resumes if the helper disconnects. The helper stays paired to one PC independently of Parsec host selection. **Turn off passthrough before streaming another PC.** Keep the connection on a trusted LAN and do not forward TCP port 48627.
 
@@ -65,14 +83,15 @@ On Linux or macOS, use `bash gradlew` in place of `.\gradlew.bat`.
 
 ### Windows helper
 
-Use PowerShell 7 and the .NET 10 or 11 SDK on Windows x64.
+Use PowerShell 7, Git, Go 1.27.1 or newer, LLVM-MinGW x64 and the .NET 10 or 11 SDK on Windows x64. Put the toolchains on your PATH.
 
 ```powershell
+$env:CC = 'clang'
 .\host\build.ps1
 .\app\build\PC-single\PortalDualSense.exe --check
 ```
 
-The build downloads and verifies libVIIPER, then bundles the library and .NET runtime into one executable. It also writes `PortalDualSense.exe` and `PortalDualSense-win-x64.zip` to the parent of the repository. The local check needs neither a driver nor a Portal.
+The build compiles pinned VIIPER source with just the HID interface, then bundles the library and .NET runtime into one executable. It also writes `PortalDualSense.exe` and `PortalDualSense-win-x64.zip` to the parent of the repository. The local check exercises the virtual USB device without a driver or Portal.
 
 ## Testing and privacy
 

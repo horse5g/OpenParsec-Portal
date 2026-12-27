@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -14,76 +13,50 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-import com.google.android.material.button.MaterialButton;
-import com.google.android.material.card.MaterialCardView;
-import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import static com.example.parsecdemo.ConsoleUi.*;
 import com.google.android.material.materialswitch.MaterialSwitch;
 import com.google.android.material.slider.Slider;
 
-/**
- * Modal settings overlay using Material 3 components: rounded surface
- * container, list of grouped cards, MaterialSwitch + Slider + dialog pickers.
- */
+/** A single settings panel shared by the home screen and stream. */
 public final class SettingsPanel {
-
     public interface OnCloseListener { void onClose(); }
-
-    public static FrameLayout build(final Activity a, final Settings s,
-                                    final OnCloseListener onClose) {
-        FrameLayout dim = new FrameLayout(a);
-        dim.setBackgroundColor(0xCC000000);
+    public static FrameLayout build(Activity a, Settings s, OnCloseListener close) {
+        return build(a,s,close,0);
+    }
+    static FrameLayout build(Activity a, Settings s, OnCloseListener onClose,int initial) {
+        FrameLayout dim=new FrameLayout(a);
         dim.setClickable(true);
-
-        MaterialCardView panel = new MaterialCardView(a);
-        panel.setRadius(dp(a, 28));
-        panel.setCardBackgroundColor(MaterialUi.color(a,
-                com.google.android.material.R.attr.colorSurface));
-        panel.setStrokeWidth(0);
-        panel.setCardElevation(dp(a, 6));
-        panel.setUseCompatPadding(false);
-
-        LinearLayout inside = new LinearLayout(a);
-        inside.setOrientation(LinearLayout.VERTICAL);
-
-        // === Top bar ===
-        FrameLayout top = new FrameLayout(a);
-
-        MaterialButton close = new MaterialButton(a, null,
-                com.google.android.material.R.attr.materialIconButtonStyle);
-        close.setIcon(a.getResources().getDrawable(R.drawable.ic_close, a.getTheme()));
-        close.setIconSize(dp(a, 24));
-        close.setIconPadding(0);
-        close.setIconTint(ColorStateList.valueOf(MaterialUi.color(a,
-                com.google.android.material.R.attr.colorOnSurface)));
-        close.setContentDescription("Close");
-        close.setOnClickListener(v -> { if (onClose != null) onClose.onClose(); });
-        FrameLayout.LayoutParams closeLp = new FrameLayout.LayoutParams(
-                dp(a, 48), dp(a, 48), Gravity.START | Gravity.CENTER_VERTICAL);
-        closeLp.leftMargin = dp(a, 8);
-        top.addView(close, closeLp);
-
-        TextView title = new TextView(a);
-        title.setText("Settings");
-        title.setTextColor(MaterialUi.color(a, com.google.android.material.R.attr.colorOnSurface));
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
-        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        title.setGravity(Gravity.CENTER);
-        FrameLayout.LayoutParams titleLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
-                Gravity.CENTER);
-        top.addView(title, titleLp);
-
-        inside.addView(top, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(a, 64)));
-
-        // === Scrollable categories ===
-        ScrollView sv = new ScrollView(a);
-        LinearLayout list = new LinearLayout(a);
-        list.setOrientation(LinearLayout.VERTICAL);
-        int side = dp(a, 16);
-        list.setPadding(side, dp(a, 4), side, dp(a, 24));
-
-        list.addView(catTitle(a, "Controller"));
+        dim.setBackgroundColor(a instanceof ParsecActivity?0xfa0c1424:0xba040a15);
+        LinearLayout inside=catCard(a);
+        boolean small=a.getResources().getConfiguration().screenWidthDp<700;
+        int side=dp(a,small?18:62);
+        inside.setPadding(side,dp(a,18),side,dp(a,20));
+        dim.addView(inside,F,F);
+        LinearLayout top=new LinearLayout(a);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title=text(a,"Settings",31,WHITE);
+        title.setTypeface(Typeface.create("sans-serif-light",0));
+        top.addView(title,new LinearLayout.LayoutParams(0,W,1));
+        top.addView(icon(a,R.drawable.ic_close,11,"Close",onClose::onClose),dp(a,47),dp(a,47));
+        inside.addView(top,F,dp(a,72));
+        LinearLayout split=new LinearLayout(a);
+        split.setPadding(0,dp(a,19),0,0);
+        inside.addView(split,new LinearLayout.LayoutParams(F,0,1));
+        ScrollView left=new ScrollView(a);
+        left.setVerticalScrollBarEnabled(false);
+        LinearLayout tabs=catCard(a);
+        left.addView(tabs,F,W);
+        split.addView(left,dp(a,small?131:229),F);
+        View separator=new View(a);
+        separator.setBackgroundColor(0x2cffffff);
+        LinearLayout.LayoutParams line=new LinearLayout.LayoutParams(1,F);
+        line.leftMargin=line.rightMargin=dp(a,small?11:31);
+        split.addView(separator,line);
+        ScrollView right=new ScrollView(a);
+        right.setVerticalScrollBarEnabled(false);
+        split.addView(right,new LinearLayout.LayoutParams(0,F,1));
+        LinearLayout page=catCard(a);
+        right.addView(page,F,W);
         LinearLayout controller = catCard(a);
         controller.addView(rowToggle(a, "Built-in controller",
                 s.physicalController(), s::physicalController));
@@ -94,10 +67,8 @@ public final class SettingsPanel {
         addDivider(a, controller);
         controller.addView(rowAction(a, "Test controller", "Check buttons, sticks and triggers locally",
                 () -> a.startActivity(new android.content.Intent(a, ControllerCheckActivity.class))));
-        list.addView(controller);
 
         // Interactivity
-        list.addView(catTitle(a, "Interactivity"));
         LinearLayout interact = catCard(a);
         interact.addView(rowPicker(a, "Mouse Movement",
                 new String[]{"Touchpad", "Direct"},
@@ -114,10 +85,8 @@ public final class SettingsPanel {
         interact.addView(rowSlider(a, "Mouse Sensitivity", s.mouseSensitivity(), 0.1f, 4f, 0.1f, s::mouseSensitivity));
         addDivider(a, interact);
         interact.addView(rowSlider(a, "Scroll Sensitivity", s.scrollSensitivity(), 1f, 10f, 1f, s::scrollSensitivity));
-        list.addView(interact);
 
         // Graphics
-        list.addView(catTitle(a, "Graphics"));
         LinearLayout graphics = catCard(a);
         graphics.addView(rowPickerInt(a, "Host Resolution",
                 Settings.RESOLUTION_LABELS,
@@ -132,20 +101,20 @@ public final class SettingsPanel {
         // Honest note: resolution/refresh only apply when you're the owner of
         // the host PC connecting first (i.e. streaming your own machine).
         graphics.addView(rowNote(a,
-                "Resolution & refresh only apply when streaming your own PC "
-                + "(you're the host owner). Ignored for shared/guest sessions."));
+                "These settings apply when you connect to your own PC first."));
+        addDivider(a, graphics);
+        graphics.addView(rowToggle(a, "Low Latency Video",
+                s.lowLatency(), s::lowLatency));
         addDivider(a, graphics);
         graphics.addView(rowToggle(a, "Force Software Decoder",
                 s.decoderCompatibility(), s::decoderCompatibility));
         addDivider(a, graphics);
         graphics.addView(rowToggle(a, "Show Performance Stats",
                 s.showStats(), s::showStats));
-        list.addView(graphics);
 
         // Appearance
-        list.addView(catTitle(a, "Appearance"));
         LinearLayout appearance = catCard(a);
-        appearance.addView(rowPicker(a, "Theme",
+        appearance.addView(rowPicker(a, "Dialog and overlay theme",
                 new String[]{"System default", "Light", "Dark"},
                 new String[]{Settings.THEME_SYSTEM, Settings.THEME_LIGHT, Settings.THEME_DARK},
                 s.themeMode(), v -> {
@@ -158,68 +127,73 @@ public final class SettingsPanel {
                 new String[]{"Auto", "Landscape", "Portrait"},
                 new String[]{Settings.ORIENT_AUTO, Settings.ORIENT_LANDSCAPE, Settings.ORIENT_PORTRAIT},
                 s.orientation(), s::orientation));
-        list.addView(appearance);
 
         // Misc
-        list.addView(catTitle(a, "Misc"));
         LinearLayout misc = catCard(a);
         misc.addView(rowToggle(a, "Never Show Overlay", s.noOverlay(), s::noOverlay));
         addDivider(a, misc);
         misc.addView(rowToggle(a, "Hide Status Bar", s.hideStatusBar(), s::hideStatusBar));
         addDivider(a, misc);
         misc.addView(rowToggle(a, "Show Keyboard Button", s.showKeyboardButton(), s::showKeyboardButton));
-        list.addView(misc);
 
-        list.addView(catTitle(a, "About"));
         LinearLayout about = catCard(a);
         about.addView(rowAction(a, "OpenParsec Portal", "v" + BuildConfig.VERSION_NAME, null));
-        list.addView(about);
 
-        TextView credit = new TextView(a);
-        credit.setText("OpenParsec Android · by NomadsGalaxy");
-        credit.setTextColor(MaterialUi.color(a, com.google.android.material.R.attr.colorOnSurfaceVariant));
-        credit.setGravity(Gravity.CENTER);
-        credit.setPadding(0, dp(a, 16), 0, dp(a, 8));
-        credit.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        list.addView(credit);
 
-        sv.addView(list);
-        inside.addView(sv, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        panel.addView(inside);
-
-        int side2 = dp(a, 16);
-        FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-        panelLp.setMargins(side2, side2, side2, side2);
-        dim.addView(panel, panelLp);
-
+        about.addView(rowNote(a,"Android port by NomadsGalaxy  ·  Based on OpenParsec by hugeBlack"));
+        String[] names={"Controller","Mouse and touch","Graphics","Appearance","Stream controls","About"};
+        LinearLayout[] sections={controller,interact,graphics,appearance,misc,about};
+        for(int i=0;i<names.length;i++) {
+            final int section=i;
+            TextView tab=text(a,names[i],small?14:17,WHITE);
+            tab.setPadding(dp(a,14),0,dp(a,10),0);
+            tab.setBackground(states(a,0,8));
+            tab.setDefaultFocusHighlightEnabled(false);
+            tab.setFocusable(true);
+            tab.setOnClickListener(v->{
+                if(tab.isSelected()) {page.requestFocus(View.FOCUS_RIGHT);return;}
+                for(int n=0;n<tabs.getChildCount();n++) {
+                    TextView t=(TextView)tabs.getChildAt(n);
+                    t.setSelected(t==tab);
+                    t.setTextColor(t==tab?WHITE:SOFT);
+                }
+                page.removeAllViews();
+                TextView heading=text(a,names[section],20,WHITE);
+                heading.setPadding(dp(a,16),0,0,0);
+                page.addView(heading,F,dp(a,53));
+                page.addView(sections[section],F,W);
+                right.scrollTo(0,0);
+                appear(page);
+            });
+            tab.setOnFocusChangeListener((v,f)->{if(f && !tab.isSelected()) tab.performClick();});
+            tabs.addView(tab,F,dp(a,57));
+        }
+        View first=tabs.getChildAt(initial);
+        first.performClick();
+        first.post(first::requestFocusFromTouch);
+        appear(inside);
+        if (android.os.Build.VERSION.SDK_INT>=33) registerBack(dim,onClose);
         return dim;
     }
 
-    private static TextView catTitle(Context a, String text) {
-        TextView t = new TextView(a);
-        t.setText(text);
-        t.setTextColor(MaterialUi.color(a, com.google.android.material.R.attr.colorOnSurfaceVariant));
-        t.setAllCaps(false);
-        t.setLetterSpacing(0.02f);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        t.setPadding(dp(a, 8), dp(a, 20), 0, dp(a, 8));
-        return t;
+    @androidx.annotation.RequiresApi(33)
+    static void registerBack(View panel,OnCloseListener close) {
+        panel.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
+            final android.window.OnBackInvokedCallback back=close::onClose;
+            android.window.OnBackInvokedDispatcher dispatcher;
+            public void onViewAttachedToWindow(View v) {
+                dispatcher=v.findOnBackInvokedDispatcher();
+                if(dispatcher!=null) dispatcher.registerOnBackInvokedCallback(
+                        android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY,back);
+            }
+            public void onViewDetachedFromWindow(View v) {
+                if(dispatcher!=null) dispatcher.unregisterOnBackInvokedCallback(back);
+            }
+        });
     }
-
     private static LinearLayout catCard(Context a) {
-        LinearLayout l = new LinearLayout(a);
+        LinearLayout l=new LinearLayout(a);
         l.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setShape(GradientDrawable.RECTANGLE);
-        bg.setColor(MaterialUi.color(a,
-                com.google.android.material.R.attr.colorSurfaceContainerHigh));
-        bg.setCornerRadius(dp(a, 20));
-        l.setBackground(bg);
-        l.setClipToOutline(true);
         return l;
     }
 
@@ -239,7 +213,7 @@ public final class SettingsPanel {
     private static View rowNote(Context a, String text) {
         TextView t = new TextView(a);
         t.setText(text);
-        t.setTextColor(MaterialUi.color(a, com.google.android.material.R.attr.colorOnSurfaceVariant));
+        t.setTextColor(SOFT);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         int p = dp(a, 14);
         t.setPadding(p + dp(a, 2), dp(a, 6), p + dp(a, 2), dp(a, 10));
@@ -249,13 +223,15 @@ public final class SettingsPanel {
     private static LinearLayout row(Context a, String label) {
         LinearLayout row = new LinearLayout(a);
         row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setDefaultFocusHighlightEnabled(false);
+        row.setBackground(states(a,0,9));
         row.setGravity(Gravity.CENTER_VERTICAL);
         int p = dp(a, 14);
         row.setPadding(p + dp(a, 2), p, p + dp(a, 2), p);
 
         TextView t = new TextView(a);
         t.setText(label);
-        t.setTextColor(MaterialUi.color(a, com.google.android.material.R.attr.colorOnSurface));
+        t.setTextColor(WHITE);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -268,35 +244,57 @@ public final class SettingsPanel {
     public interface FloatSetter { void set(float v); }
     public interface BoolSetter { void set(boolean v); }
 
-    private static View rowPicker(Context a, String label,
-                                  final String[] labels, final String[] values,
-                                  String current, final StringSetter onSet) {
-        LinearLayout row = row(a, label);
-        final MaterialButton btn = pickerButton(a, displayFor(labels, values, current));
-        btn.setOnClickListener(v -> new MaterialAlertDialogBuilder(a)
-                .setTitle(label)
-                .setItems(labels, (d, w) -> {
-                    onSet.set(values[w]);
-                    btn.setText(labels[w]);
-                })
-                .show());
-        row.addView(btn);
-        return row;
+    private static View rowPicker(Context a,String label,String[] labels,String[] values,
+                                  String current,StringSetter setter) {
+        int choice=0;
+        for(int i=0;i<values.length;i++) if(values[i].equals(current)) choice=i;
+        return picker(a,label,labels,choice,i->setter.set(values[i]));
     }
 
-    private static View rowPickerInt(Context a, String label,
-                                     final String[] labels, final int[] values,
-                                     int current, final IntSetter onSet) {
-        LinearLayout row = row(a, label);
-        final MaterialButton btn = pickerButton(a, displayForInt(labels, values, current));
-        btn.setOnClickListener(v -> new MaterialAlertDialogBuilder(a)
-                .setTitle(label)
-                .setItems(labels, (d, w) -> {
-                    onSet.set(values[w]);
-                    btn.setText(labels[w]);
-                })
-                .show());
-        row.addView(btn);
+    private static View rowPickerInt(Context a,String label,String[] labels,int[] values,
+                                     int current,IntSetter setter) {
+        int choice=0;
+        for(int i=0;i<values.length;i++) if(values[i]==current) choice=i;
+        return picker(a,label,labels,choice,i->setter.set(values[i]));
+    }
+
+    private static View picker(Context a,String label,String[] options,int current,IntSetter setter) {
+        LinearLayout row=row(a,label);
+        TextView value=text(a,options[current]+"    ›",15,BLUE);
+        row.addView(value);
+        row.setFocusable(true);
+        int[] choice={current};
+        row.setOnClickListener(v->{
+            Sheet dialog=new Sheet(a);
+            LinearLayout panel=catCard(a);
+            panel.setBackground(shape(a,0xfc121e32,18,0x4eafc9fa));
+            int p=dp(a,18);
+            panel.setPadding(p,p,p,p);
+            TextView heading=text(a,label,21,WHITE);
+            heading.setPadding(p,0,0,0);
+            panel.addView(heading,F,dp(a,53));
+            ScrollView scroll=new ScrollView(a);
+            LinearLayout items=catCard(a);
+            scroll.addView(items,F,W);
+            panel.addView(scroll,F,W);
+            for(int n=0;n<options.length;n++) {
+                int index=n;
+                TextView option=text(a,options[n]+(n==choice[0]?"    ✓":""),16,n==choice[0]?BLUE:WHITE);
+                option.setPadding(p,0,p,0);
+                option.setFocusable(true);
+                option.setDefaultFocusHighlightEnabled(false);
+                option.setBackground(states(a,0,10));
+                option.setOnClickListener(b->{
+                    dialog.dismiss();
+                    choice[0]=index;
+                    value.setText(options[index]+"    ›");
+                    setter.set(index);
+                });
+                items.addView(option,F,dp(a,51));
+            }
+            dialog.show(panel,Math.min(dp(a,416),a.getResources().getDisplayMetrics().widthPixels-2*p),
+                    items.getChildAt(choice[0]));
+        });
         return row;
     }
 
@@ -305,12 +303,15 @@ public final class SettingsPanel {
                                   final FloatSetter onSet) {
         LinearLayout row = row(a, label);
         final TextView val = new TextView(a);
-        val.setTextColor(MaterialUi.color(a, com.google.android.material.R.attr.colorOnSurface));
+        val.setTextColor(WHITE);
         val.setText(String.format(java.util.Locale.US, "%.1f", current));
         val.setMinWidth(dp(a, 36));
         val.setGravity(Gravity.END);
 
         Slider bar = new Slider(a);
+        bar.setThumbTintList(ColorStateList.valueOf(WHITE));
+        bar.setTrackActiveTintList(ColorStateList.valueOf(BLUE));
+        bar.setTrackInactiveTintList(ColorStateList.valueOf(0x55ffffff));
         bar.setValueFrom(min);
         bar.setValueTo(max);
         bar.setStepSize(step);
@@ -320,7 +321,7 @@ public final class SettingsPanel {
             val.setText(String.format(java.util.Locale.US, "%.1f", value));
         });
         LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
-                dp(a, 200), ViewGroup.LayoutParams.WRAP_CONTENT);
+                dp(a, a.getResources().getConfiguration().screenWidthDp<700?105:200), ViewGroup.LayoutParams.WRAP_CONTENT);
         barLp.rightMargin = dp(a, 8);
         row.addView(bar, barLp);
         row.addView(val);
@@ -341,20 +342,20 @@ public final class SettingsPanel {
 
         TextView title = new TextView(a);
         title.setText(label);
-        title.setTextColor(MaterialUi.color(a, com.google.android.material.R.attr.colorOnSurface));
+        title.setTextColor(WHITE);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         row.addView(title);
 
         TextView sub = new TextView(a);
         sub.setText(subtitle);
-        sub.setTextColor(MaterialUi.color(a, onClick != null
-                ? com.google.android.material.R.attr.colorPrimary
-                : com.google.android.material.R.attr.colorOnSurfaceVariant));
+        sub.setTextColor(SOFT);
         sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         sub.setPadding(0, dp(a, 2), 0, 0);
         row.addView(sub);
 
         if (onClick != null) {
+            row.setBackground(states(a,0,9));
+            row.setDefaultFocusHighlightEnabled(false);
             row.setClickable(true);
             row.setFocusable(true);
             row.setOnClickListener(v -> onClick.run());
@@ -366,33 +367,14 @@ public final class SettingsPanel {
         LinearLayout row = row(a, label);
         final MaterialSwitch sw = new MaterialSwitch(a);
         sw.setChecked(current);
+        sw.setTrackTintList(new ColorStateList(new int[][]{{android.R.attr.state_checked},{}},
+                new int[]{0xff7ecbff,0xff475366}));
+        sw.setThumbTintList(new ColorStateList(new int[][]{{android.R.attr.state_checked},{}},
+                new int[]{0xff102945,WHITE}));
+        row.setOnClickListener(v->sw.toggle());row.setFocusable(true); sw.setFocusable(false);
         sw.setOnCheckedChangeListener((b, v) -> onSet.set(v));
         row.addView(sw);
         return row;
     }
 
-    private static MaterialButton pickerButton(Context a, String text) {
-        MaterialButton b = new MaterialButton(a, null,
-                com.google.android.material.R.attr.materialButtonOutlinedStyle);
-        b.setText(text);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        b.setInsetTop(0);
-        b.setInsetBottom(0);
-        b.setMinHeight(dp(a, 36));
-        return b;
-    }
-
-    private static String displayFor(String[] labels, String[] values, String current) {
-        for (int i = 0; i < values.length; i++) if (values[i].equals(current)) return labels[i];
-        return labels[0];
-    }
-
-    private static String displayForInt(String[] labels, int[] values, int current) {
-        for (int i = 0; i < values.length; i++) if (values[i] == current) return labels[i];
-        return labels[0];
-    }
-
-    private static int dp(Context a, int v) {
-        return Math.round(v * a.getResources().getDisplayMetrics().density);
-    }
 }

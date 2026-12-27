@@ -2,511 +2,429 @@ package com.example.parsecdemo;
 
 import android.content.Context;
 import android.content.Intent;
-import android.content.res.ColorStateList;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
-import android.os.AsyncTask;
-import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
-import android.util.TypedValue;
-import android.view.Gravity;
-import android.view.View;
-import android.view.ViewGroup;
-import android.widget.FrameLayout;
-import android.widget.ImageView;
-import android.widget.LinearLayout;
-import android.widget.ScrollView;
-import android.widget.TextView;
-import android.widget.Toast;
-
+import android.os.*;
+import android.text.TextUtils;
+import android.view.*;
+import android.widget.*;
 import androidx.appcompat.app.AppCompatActivity;
-
-import com.google.android.material.appbar.MaterialToolbar;
-import com.google.android.material.bottomnavigation.BottomNavigationView;
-import com.google.android.material.button.MaterialButton;
-import com.google.android.material.card.MaterialCardView;
-import com.google.android.material.dialog.MaterialAlertDialogBuilder;
-import com.google.android.material.progressindicator.CircularProgressIndicator;
-
-import java.text.SimpleDateFormat;
-import java.util.Date;
-import java.util.List;
-import java.util.Locale;
+import java.util.*;
+import static com.example.parsecdemo.ConsoleUi.*;
+import static com.example.parsecdemo.ConsoleUi.Tile.*;
 
 public class HostListActivity extends AppCompatActivity {
-    public static final String EXTRA_PEER_ID = "peer_id";
-    public static final String EXTRA_HOST_NAME = "host_name";
-
+    public static final String EXTRA_PEER_ID = "peer_id", EXTRA_HOST_NAME = "host_name";
     private String sessionId;
-    private LinearLayout hostsContainer;
-    private TextView hostCount;
-    private TextView refreshTime;
-    private FrameLayout root;
-    private FrameLayout settingsOverlay;
-    private FrameLayout loadingOverlay;
     private Settings settings;
+    private FrameLayout root, settingsOverlay;
+    private FlowBackdrop backdrop;
+    private LinearLayout lounge, rail, hero, people, top;
+    private HorizontalScrollView shelf;
+    private ScrollView social;
+    private TextView computers, friends, state, name, detail, action, count;
+    private TextView more;
+    private ImageView refresh;
+    private final ArrayList<Tile> tiles=new ArrayList<>();
+    private List<ParsecApi.Host> hosts=Collections.emptyList();
+    private boolean socialOpen, loadedFriends, busy, loadingFriends;
+    private String error, refreshed="";
+    private int selected, side;
+    private float unit;
+    private Runnable primary;
+    private View beforeSettings;
 
-    private enum Tab { HOSTS, FRIENDS }
-    private Tab currentTab = Tab.HOSTS;
-    private ScrollView hostsScroll;
-    private ScrollView friendsScroll;
-    private LinearLayout friendsContainer;
-    private TextView friendsHeader;
-    private boolean friendsLoaded = false;
-
-    @Override
-    protected void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
-        sessionId = getIntent().getStringExtra(LoginActivity.EXTRA_SESSION_ID);
-        settings = new Settings(this);
-
-        root = new FrameLayout(this);
-        root.setBackgroundColor(MaterialUi.color(this, com.google.android.material.R.attr.colorSurface));
-
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-
-        col.addView(buildTopBar(), new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        FrameLayout pages = new FrameLayout(this);
-
-        hostsScroll = buildHostsPage();
-        pages.addView(hostsScroll, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        friendsScroll = buildFriendsPage();
-        friendsScroll.setVisibility(View.GONE);
-        pages.addView(friendsScroll, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        col.addView(pages, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        col.addView(buildBottomTabs(), new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        root.addView(col, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        setContentView(root);
-        loadHosts();
+    private int d(float n) {return Math.round(n*unit);}
+    private TextView label(String s,float size,int color) {
+        TextView t=text(this,s,size,color);
+        t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,d(size));
+        return t;
+    }
+    private LinearLayout row() {
+        LinearLayout l=new LinearLayout(this);
+        l.setGravity(Gravity.CENTER_VERTICAL); l.setClipChildren(false); l.setClipToPadding(false);
+        return l;
+    }
+    private LinearLayout column() {
+        LinearLayout l=row(); l.setOrientation(LinearLayout.VERTICAL); l.setGravity(Gravity.START);
+        return l;
+    }
+    private void gap(LinearLayout l,float size) {
+        l.addView(new Space(this),l.getOrientation()==LinearLayout.VERTICAL?1:d(size),
+                l.getOrientation()==LinearLayout.VERTICAL?d(size):1);
+    }
+    private void spacer(LinearLayout l) { l.addView(new Space(this),new LinearLayout.LayoutParams(0,0,1)); }
+    private TextView tab(String title,boolean isSocial) {
+        TextView v=label(title,21,WHITE); v.setGravity(Gravity.CENTER);
+        interactive(v); v.setBackground(states(this,0,10));
+        v.setOnClickListener(b->switchTab(isSocial));
+        top.addView(v,d(isSocial?97:137),d(44));
+        return v;
     }
 
-    // ===== Top bar — MaterialToolbar with logo, host count, refresh, settings =====
-    private MaterialToolbar buildTopBar() {
-        MaterialToolbar bar = new MaterialToolbar(this);
-        bar.setBackgroundColor(MaterialUi.color(this,
-                com.google.android.material.R.attr.colorSurfaceContainer));
-
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.HORIZONTAL);
-        content.setGravity(Gravity.CENTER_VERTICAL);
-        int hp = dp(12);
-        content.setPadding(hp, 0, hp, 0);
-
-        // Logo
-        ImageView logo = new ImageView(this);
-        logo.setImageResource(R.drawable.parsec_logo);
-        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(36), dp(36));
-        logoLp.rightMargin = dp(12);
-        content.addView(logo, logoLp);
-
-        hostCount = new TextView(this);
-        hostCount.setText("0 hosts");
-        hostCount.setTextColor(MaterialUi.color(this,
-                com.google.android.material.R.attr.colorOnSurface));
-        hostCount.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
-        hostCount.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        LinearLayout.LayoutParams hcLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        content.addView(hostCount, hcLp);
-
-        MaterialButton refresh = iconButton(R.drawable.ic_refresh, "Refresh");
-        refresh.setOnClickListener(v -> loadHosts());
-        content.addView(refresh, iconLp());
-
-        MaterialButton gear = iconButton(R.drawable.ic_settings, "Settings");
-        gear.setOnClickListener(v -> openSettings());
-        content.addView(gear, iconLp());
-
-        MaterialButton logout = iconButton(R.drawable.ic_logout, "Logout");
-        logout.setOnClickListener(v -> confirmLogout());
-        content.addView(logout, iconLp());
-
-        bar.addView(content, new MaterialToolbar.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(64)));
-        return bar;
-    }
-
-    private MaterialButton iconButton(int drawableRes, String contentDesc) {
-        MaterialButton b = new MaterialButton(this, null,
-                com.google.android.material.R.attr.materialIconButtonStyle);
-        b.setIcon(getResources().getDrawable(drawableRes, getTheme()));
-        b.setIconSize(dp(24));
-        b.setIconPadding(0);
-        b.setIconTint(ColorStateList.valueOf(
-                MaterialUi.color(this, com.google.android.material.R.attr.colorOnSurface)));
-        b.setContentDescription(contentDesc);
-        b.setInsetTop(0);
-        b.setInsetBottom(0);
-        b.setMinHeight(dp(44));
-        b.setMinimumHeight(dp(44));
-        b.setMinWidth(dp(44));
-        b.setMinimumWidth(dp(44));
-        return b;
-    }
-
-    private LinearLayout.LayoutParams iconLp() {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(44), dp(44));
-        lp.leftMargin = dp(4);
-        return lp;
-    }
-
-    // ===== Hosts page =====
-    private ScrollView buildHostsPage() {
-        ScrollView sv = new ScrollView(this);
-        sv.setBackgroundColor(MaterialUi.color(this,
-                com.google.android.material.R.attr.colorSurface));
-
-        LinearLayout colL = new LinearLayout(this);
-        colL.setOrientation(LinearLayout.VERTICAL);
-        colL.setPadding(dp(16), dp(16), dp(16), dp(16));
-
-        refreshTime = new TextView(this);
-        refreshTime.setText("Last refreshed —");
-        refreshTime.setTextColor(MaterialUi.color(this,
-                com.google.android.material.R.attr.colorOnSurfaceVariant));
-        refreshTime.setGravity(Gravity.CENTER);
-        refreshTime.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        LinearLayout.LayoutParams rtLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rtLp.bottomMargin = dp(16);
-        colL.addView(refreshTime, rtLp);
-
-        hostsContainer = new LinearLayout(this);
-        hostsContainer.setOrientation(LinearLayout.VERTICAL);
-        hostsContainer.setGravity(Gravity.CENTER_HORIZONTAL);
-        colL.addView(hostsContainer, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        sv.addView(colL);
-        return sv;
-    }
-
-    private ScrollView buildFriendsPage() {
-        ScrollView sv = new ScrollView(this);
-        sv.setBackgroundColor(MaterialUi.color(this,
-                com.google.android.material.R.attr.colorSurface));
-
-        LinearLayout colL = new LinearLayout(this);
-        colL.setOrientation(LinearLayout.VERTICAL);
-        colL.setPadding(dp(16), dp(16), dp(16), dp(16));
-
-        friendsHeader = new TextView(this);
-        friendsHeader.setText("Loading…");
-        friendsHeader.setTextColor(MaterialUi.color(this,
-                com.google.android.material.R.attr.colorOnSurfaceVariant));
-        friendsHeader.setGravity(Gravity.CENTER);
-        friendsHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        hLp.bottomMargin = dp(12);
-        colL.addView(friendsHeader, hLp);
-
-        friendsContainer = new LinearLayout(this);
-        friendsContainer.setOrientation(LinearLayout.VERTICAL);
-        friendsContainer.setGravity(Gravity.CENTER_HORIZONTAL);
-        colL.addView(friendsContainer, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        sv.addView(colL);
-        return sv;
-    }
-
-    private void loadFriendsIfNeeded() {
-        if (friendsLoaded) return;
-        friendsLoaded = true;
-        loadFriends();
-    }
-
-    private void loadFriends() {
-        if (friendsContainer == null) return;
-        friendsContainer.removeAllViews();
-        if (friendsHeader != null) friendsHeader.setText("Loading…");
-
-        new AsyncTask<Void, Void, FriendsResult>() {
-            @Override protected FriendsResult doInBackground(Void... v) {
-                FriendsResult r = new FriendsResult();
-                try { r.self = ParsecApi.getSelfInfo(sessionId); }
-                catch (Exception e) { r.error = e; }
-                try { r.friends = ParsecApi.listFriends(sessionId); }
-                catch (Exception e) { if (r.error == null) r.error = e; }
-                return r;
-            }
-            @Override protected void onPostExecute(FriendsResult r) {
-                if (r.error != null && r.self == null
-                        && (r.friends == null || r.friends.isEmpty())) {
-                    friendsHeader.setText("Couldn't load friends");
-                    return;
-                }
-                if (r.self != null) {
-                    friendsContainer.addView(makeUserCard(
-                            "You", r.self.id, r.self.name));
-                }
-                int count = r.friends == null ? 0 : r.friends.size();
-                friendsHeader.setText(count + " " + (count == 1 ? "friend" : "friends"));
-                if (count > 0) {
-                    TextView section = new TextView(HostListActivity.this);
-                    section.setText("Friends");
-                    section.setTextColor(MaterialUi.color(HostListActivity.this,
-                            com.google.android.material.R.attr.colorOnSurfaceVariant));
-                    section.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-                    section.setPadding(dp(8), dp(16), 0, dp(8));
-                    LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
-                            Math.min(getResources().getDisplayMetrics().widthPixels - dp(32), dp(540)),
-                            ViewGroup.LayoutParams.WRAP_CONTENT);
-                    sLp.gravity = Gravity.CENTER_HORIZONTAL;
-                    friendsContainer.addView(section, sLp);
-                    for (ParsecApi.Friend f : r.friends) {
-                        friendsContainer.addView(makeUserCard(
-                                f.userName == null || f.userName.isEmpty()
-                                        ? "User" : f.userName,
-                                f.userId, null));
-                    }
-                }
-            }
-        }.execute();
-    }
-
-    private static final class FriendsResult {
-        ParsecApi.SelfUser self;
-        java.util.List<ParsecApi.Friend> friends;
-        Exception error;
-    }
-
-    /** Card layout shared by self + friends: round-cornered avatar + username#id text. */
-    private View makeUserCard(String name, int userId, String emailIfSelf) {
-        MaterialCardView card = new MaterialCardView(this);
-        card.setCardBackgroundColor(MaterialUi.color(this,
-                com.google.android.material.R.attr.colorSurfaceContainerHigh));
-        card.setRadius(dp(20));
-        card.setStrokeWidth(0);
-        card.setCardElevation(dp(0));
-        card.setUseCompatPadding(false);
-
-        LinearLayout inner = new LinearLayout(this);
-        inner.setOrientation(LinearLayout.HORIZONTAL);
-        inner.setGravity(Gravity.CENTER_VERTICAL);
-        int p = dp(14);
-        inner.setPadding(p, p, p, p);
-
-        FrameLayout avatarWrap = new FrameLayout(this);
-        GradientDrawable g = new GradientDrawable();
-        g.setShape(GradientDrawable.RECTANGLE);
-        g.setColor(MaterialUi.color(this,
-                com.google.android.material.R.attr.colorPrimaryContainer));
-        g.setCornerRadius(dp(14));
-        avatarWrap.setBackground(g);
-        avatarWrap.setClipToOutline(true);
-        ImageView ic = new ImageView(this);
-        ic.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        avatarWrap.addView(ic, new FrameLayout.LayoutParams(
-                dp(48), dp(48), Gravity.CENTER));
-        LinearLayout.LayoutParams awLp = new LinearLayout.LayoutParams(dp(48), dp(48));
-        awLp.rightMargin = dp(14);
-        inner.addView(avatarWrap, awLp);
-        AvatarLoader.into(ic, ParsecApi.avatarUrl(userId), R.drawable.parsec_logo);
-
-        LinearLayout textCol = new LinearLayout(this);
-        textCol.setOrientation(LinearLayout.VERTICAL);
-
-        TextView nameView = new TextView(this);
-        nameView.setText(name + "#" + userId);
-        nameView.setTextColor(MaterialUi.color(this,
-                com.google.android.material.R.attr.colorOnSurface));
-        nameView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        nameView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        textCol.addView(nameView);
-
-        if (emailIfSelf != null) {
-            TextView role = new TextView(this);
-            role.setText(emailIfSelf);
-            role.setTextColor(MaterialUi.color(this,
-                    com.google.android.material.R.attr.colorOnSurfaceVariant));
-            role.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-            textCol.addView(role);
+    @Override protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        sessionId=getIntent().getStringExtra(LoginActivity.EXTRA_SESSION_ID);
+        settings=new Settings(this);
+        android.util.DisplayMetrics m=getResources().getDisplayMetrics();
+        unit=Math.min(m.heightPixels/590f,m.widthPixels/670f);
+        side=(int)(m.widthPixels*.066f);
+        root=scene(this,false);
+        backdrop=(FlowBackdrop)root.getChildAt(0);
+        LinearLayout layout=column();
+        root.addView(layout,F,F);
+        gap(layout,19);
+        top=row();
+        top.setPadding(side-d(11),0,side,0);
+        computers=tab("Computers",false);
+        gap(top,9); friends=tab("Friends",true);
+        spacer(top);
+        refresh=icon(this,R.drawable.ic_refresh,10,"Refresh",this::reload);
+        top.addView(refresh,d(44),d(44)); gap(top,10);
+        top.addView(icon(this,R.drawable.ic_settings,10,"Settings",()->openSettings(0)),d(44),d(44));
+        gap(top,10);
+        top.addView(icon(this,R.drawable.ic_logout,11,"Log out",this::confirmLogout),d(44),d(44));
+        gap(top,22);
+        TextClock clock=new TextClock(this);
+        clock.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,d(19));
+        clock.setTextColor(WHITE); clock.setFormat12Hour("h:mm a"); clock.setFormat24Hour("HH:mm");
+        top.addView(clock,W,W);
+        layout.addView(top,F,d(46));
+        FrameLayout body=new FrameLayout(this);
+        layout.addView(body,new LinearLayout.LayoutParams(F,0,1));
+        lounge=column(); body.addView(lounge,F,F);
+        gap(lounge,16);
+        shelf=new HorizontalScrollView(this);
+        shelf.setHorizontalScrollBarEnabled(false); shelf.setClipToPadding(false); shelf.setFocusable(false);
+        shelf.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        rail=row(); rail.setPadding(side-d(5),0,side,0); shelf.addView(rail,W,F);
+        lounge.addView(shelf,F,d(123));
+        spacer(lounge);
+        hero=column(); hero.setPadding(side,0,side,0);
+        state=label("",15,SOFT);
+        hero.addView(state,W,d(27));
+        name=label("",50,WHITE); name.setSingleLine(); name.setEllipsize(TextUtils.TruncateAt.END);
+        name.setTypeface(Typeface.create("sans-serif-light",0));
+        name.setAutoSizeTextTypeUniformWithConfiguration(d(22),d(50),2,android.util.TypedValue.COMPLEX_UNIT_PX);
+        hero.addView(name,Math.min(m.widthPixels-side*2,d(656)),d(74));
+        detail=label("",16,0xffd3dff2); detail.setMaxLines(2);
+        hero.addView(detail,Math.min(m.widthPixels-side*2,d(620)),d(40));
+        gap(hero,24);
+        LinearLayout buttons=row();
+        action=pill(this,"Connect",()->{if(primary!=null) primary.run();});
+        action.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,d(17));
+        buttons.addView(action,d(205),d(50)); gap(buttons,15);
+        more=label("•••",15,WHITE);
+        more.setGravity(Gravity.CENTER);
+        more.setLetterSpacing(.1f);
+        more.setContentDescription("Computer details");
+        interactive(more);
+        more.setOnClickListener(v->hostDetails());
+        more.setBackground(states(this,0x32ffffff,50));
+        buttons.addView(more,d(50),d(50)); hero.addView(buttons,F,d(54));
+        lounge.addView(hero,F,W);
+        spacer(lounge);
+        social=new ScrollView(this); social.setVisibility(View.GONE);
+        social.setVerticalScrollBarEnabled(false);
+        people=column(); people.setPadding(side,d(36),side,d(26));
+        social.addView(people,F,W); body.addView(social,F,F);
+        LinearLayout footer=row(); footer.setPadding(side,0,side,d(16));
+        ImageView logo=icon(this,R.drawable.parsec_logo,0,"OpenParsec",null);
+        footer.addView(logo,d(29),d(29)); gap(footer,7);
+        footer.addView(label("OpenParsec",16,WHITE),W,W);
+        gap(footer,19); count=label("",13,SOFT);
+        footer.addView(count,W,W);
+        spacer(footer);
+        for(String key:new String[]{"L1","R1"}) {
+            TextView hint=label(key,11,WHITE);
+            hint.setGravity(Gravity.CENTER);
+            hint.setBackground(shape(this,0x14ffffff,4,0x95ccd8f0));
+            footer.addView(hint,d(26),d(17));gap(footer,5);
         }
-
-        LinearLayout.LayoutParams tcLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        inner.addView(textCol, tcLp);
-
-        card.addView(inner);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                Math.min(getResources().getDisplayMetrics().widthPixels - dp(32), dp(540)),
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.gravity = Gravity.CENTER_HORIZONTAL;
-        lp.bottomMargin = dp(12);
-        card.setLayoutParams(lp);
-        return card;
-    }
-
-    // ===== Bottom tabs — Material BottomNavigationView =====
-    private BottomNavigationView buildBottomTabs() {
-        BottomNavigationView nav = new BottomNavigationView(this);
-        nav.setBackgroundColor(MaterialUi.color(this,
-                com.google.android.material.R.attr.colorSurfaceContainer));
-        nav.getMenu().add(0, 1, 0, "Hosts").setIcon(R.drawable.ic_monitor);
-        nav.getMenu().add(0, 2, 1, "Friends").setIcon(R.drawable.ic_people);
-        nav.setSelectedItemId(1);
-        nav.setOnItemSelectedListener(item -> {
-            switchTab(item.getItemId() == 1 ? Tab.HOSTS : Tab.FRIENDS);
-            return true;
-        });
-        return nav;
-    }
-
-    private void switchTab(Tab t) {
-        if (currentTab == t) return;
-        currentTab = t;
-        boolean h = t == Tab.HOSTS;
-        hostsScroll.setVisibility(h ? View.VISIBLE : View.GONE);
-        friendsScroll.setVisibility(h ? View.GONE : View.VISIBLE);
-        if (!h) loadFriendsIfNeeded();
-    }
-
-    private int dp(int v) {
-        return Math.round(v * getResources().getDisplayMetrics().density);
-    }
-
-    // ===== Hosts data =====
-    private void loadHosts() {
-        showLoading("Refreshing hosts…");
-        hostsContainer.removeAllViews();
-        new AsyncTask<Void, Void, List<ParsecApi.Host>>() {
-            Exception error;
-            @Override protected List<ParsecApi.Host> doInBackground(Void... v) {
-                try { return ParsecApi.listHosts(sessionId); }
-                catch (Exception e) { error = e; return null; }
+        footer.addView(label(" Switch tabs",13,SOFT),W,W); gap(footer,24);
+        footer.addView(label("✕   Select       ○   Back",14,WHITE),W,W);
+        layout.addView(footer,F,d(56));
+        setContentView(root);
+        styleTabs();
+        getOnBackPressedDispatcher().addCallback(this,new androidx.activity.OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() {
+                if(Sheet.current(HostListActivity.this)!=null) Sheet.current(HostListActivity.this).dismiss();
+                else if(settingsOverlay!=null) closeSettings();
+                else if(socialOpen) switchTab(false);
+                else if(!tiles.isEmpty() && !tiles.get(selected).isFocused()) tiles.get(selected).requestFocusFromTouch();
+                else finish();
             }
-            @Override protected void onPostExecute(List<ParsecApi.Host> hosts) {
-                hideLoading();
-                if (error != null) {
-                    hostCount.setText("0 hosts");
-                    if (looksLikeAuthFailure(error)) {
-                        // Saved session expired or revoked — wipe and force a
-                        // fresh login. No alert; the login screen is the right
-                        // next step on its own.
-                        settings.clearSession();
-                        Intent i = new Intent(HostListActivity.this, LoginActivity.class);
-                        i.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
-                        startActivity(i);
-                        finish();
-                        return;
-                    }
-                    new MaterialAlertDialogBuilder(HostListActivity.this)
-                            .setTitle("Couldn't load hosts")
-                            .setMessage(error.getMessage())
-                            .setPositiveButton("OK", null).show();
-                    return;
+        });
+        if(sessionId!=null && !sessionId.isEmpty()) loadHosts();
+        else showHosts(Collections.emptyList());
+    }
+
+    private void styleTabs() {
+        computers.setTextColor(socialOpen?0x99ffffff:WHITE);
+        friends.setTextColor(socialOpen?WHITE:0x99ffffff);
+        computers.setTypeface(Typeface.create(socialOpen?"sans-serif-light":"sans-serif-medium",0));
+        friends.setTypeface(Typeface.create(socialOpen?"sans-serif-medium":"sans-serif-light",0));
+    }
+    private void switchTab(boolean toFriends) {
+        socialOpen=toFriends; styleTabs();
+        lounge.setVisibility(toFriends?View.GONE:View.VISIBLE);
+        social.setVisibility(toFriends?View.VISIBLE:View.GONE);
+        if(toFriends) {
+            backdrop.tone(.88f);
+            if(!loadedFriends) loadFriends();
+            friends.requestFocusFromTouch();
+        } else if(!tiles.isEmpty()) {
+            tiles.get(selected).requestFocusFromTouch();
+            present();
+        }
+        appear(toFriends?social:lounge);
+    }
+    private void addTile(int type,int index,boolean live,String title) {
+        int pos=tiles.size();
+        Tile tile=new Tile(this,type,index,live);
+        tile.setContentDescription(title);
+        tile.setOnFocusChangeListener((v,f)->{if(f) select(pos);});
+        tile.setOnClickListener(v->{
+            if(pos!=selected) { select(pos); tile.requestFocusFromTouch(); }
+            else if(primary!=null) primary.run();
+        });
+        rail.addView(tile,d(111),d(111));
+        tiles.add(tile);
+    }
+    private void select(int index) {
+        if(index<0 || index>=tiles.size()) return;
+        if(index!=selected) {
+            tiles.get(selected).mark(false,true);
+            selected=index;
+            tiles.get(index).mark(true,true);
+            present(); appear(hero);
+        }
+        Tile t=tiles.get(index);
+        if(t.getLeft()<shelf.getScrollX()+side || t.getRight()>shelf.getScrollX()+shelf.getWidth()-side)
+            shelf.smoothScrollTo(Math.max(0,t.getLeft()-side+d(5)),0);
+    }
+    private String title(ParsecApi.Host h) { return h.name.isEmpty()?"Unnamed PC":h.name; }
+
+    void showHosts(List<ParsecApi.Host> list) {
+        String previous=selected<hosts.size()?hosts.get(selected).peerId:null;
+        hosts=new ArrayList<>(list);
+        hosts.sort((a,b)->Boolean.compare(b.online,a.online));
+        selected=0;
+        rail.removeAllViews(); tiles.clear();
+        for(int i=0;i<hosts.size();i++) {
+            ParsecApi.Host h=hosts.get(i);
+            if(h.peerId.equals(previous)) selected=i;
+            addTile(PC,i,h.online,title(h)+(h.online?", online":", offline"));
+        }
+        if(hosts.isEmpty()) addTile(RETRY,0,false,"Refresh computers");
+        gap(rail,16);
+        View line=new View(this); line.setBackgroundColor(0x42ffffff);rail.addView(line,d(1),d(57));
+        gap(rail,16);
+        addTile(PAD,0,false,"Test controller");
+        addTile(LINK,0,false,"DualSense passthrough");
+        addTile(GRAPHICS,0,false,"Stream settings");
+        tiles.get(selected).mark(true,false);
+        if(!socialOpen) {
+            present(); appear(hero);
+            if(settingsOverlay==null) tiles.get(selected).requestFocusFromTouch();
+        }
+        count.setText(hosts.isEmpty()?"":hosts.size()+(hosts.size()==1?" computer":" computers"));
+    }
+    private void present() {
+        if(tiles.isEmpty()||socialOpen) return;
+        Tile t=tiles.get(selected);
+        backdrop.tone(t.kind==LINK?.15f:t.kind==GRAPHICS?1f:t.kind==PAD?.58f:
+                t.kind==PC && selected%3!=0?.6f:0);
+        more.setVisibility(t.kind==PC?View.VISIBLE:View.GONE);
+        state.setTextColor(SOFT);
+        switch(t.kind) {
+            case PC:
+                ParsecApi.Host h=hosts.get(selected);
+                boolean ready=h.online && !h.peerId.isEmpty();
+                state.setTextColor(ready?0xff8ef2c2:SOFT);
+                state.setText(ready?"●   Online":h.online?"●   Unavailable":"●   Offline");
+                name.setText(title(h));
+                int fps=settings.configRefreshRate(),height=settings.configResolutionY();
+                detail.setText(ready?(height==0?"Match client":height+"p")+"    ·    "+
+                    (fps>0?fps+" Hz":"Auto refresh rate")+"    ·    "+
+                    (settings.decoderCompatibility()?"Software decoding":"Hardware decoding"):
+                    "Check that Parsec is running on this computer.");
+                action.setText(ready?"Connect":"Refresh");
+                primary=ready?()->connectTo(h):this::loadHosts;
+                break;
+            case PAD:
+                state.setText("Controller"); name.setText("Test controller");
+                detail.setText("Check the buttons, sticks and triggers on this device.");
+                action.setText("Start test");
+                primary=()->startActivity(new Intent(this,ControllerCheckActivity.class));
+                break;
+            case LINK:
+                state.setText(DualSenseLink.enabled(this)?"Paired":"Controller");
+                name.setText("DualSense passthrough");
+                detail.setText("Pair a Windows PC for adaptive triggers in supported games.");
+                action.setText(DualSenseLink.enabled(this)?"Manage":"Pair PC");
+                primary=()->startActivity(new Intent(this,DualSenseActivity.class));
+                break;
+            case GRAPHICS:
+                state.setText("Settings"); name.setText("Stream settings");
+                detail.setText("Adjust resolution, refresh rate and video decoding.");
+                action.setText("Open settings"); primary=()->openSettings(2);break;
+            default:
+                state.setText("Computers");
+                name.setText(busy?"Finding computers…":error!=null?"Couldn’t refresh":"No computers found");
+                detail.setText(busy?"":error!=null?"Check your network connection and try again.":"Sign in to Parsec on your PC and enable hosting.");
+                action.setText("Refresh"); primary=this::loadHosts;
+        }
+        action.setEnabled(!busy || t.kind!=RETRY); action.setAlpha(action.isEnabled()?1:.5f);
+    }
+    private void hostDetails() {
+        if(selected>=hosts.size()) return;
+        ParsecApi.Host h=hosts.get(selected);
+        Sheet dialog=new Sheet(this);
+        LinearLayout body=column();
+        body.setPadding(d(32),d(28),d(32),d(28));
+        body.setBackground(shape(this,0xfa112039,18,0x426b98cf));
+        TextView title=label(title(h),25,WHITE);
+        title.setMaxLines(2); title.setEllipsize(TextUtils.TruncateAt.END);
+        body.addView(title,F,W); gap(body,12);
+        if(!h.userName.isEmpty()) {body.addView(label("Owner   "+h.userName,16,SOFT));gap(body,7);}
+        if(!refreshed.isEmpty()) {body.addView(label("Last checked   "+refreshed,15,SOFT));gap(body,7);}
+        gap(body,15);
+        TextView edit=pill(this,"Stream settings",()->{dialog.dismiss();openSettings(2);});
+        body.addView(edit,F,d(46));
+        gap(body,8);
+        TextView close=label("Close",16,WHITE);
+        close.setGravity(Gravity.CENTER); close.setBackground(states(this,0x16ffffff,34));
+        interactive(close);close.setOnClickListener(v->dialog.dismiss());
+        body.addView(close,F,d(46));
+        dialog.show(body,d(410),edit);
+    }
+    private void reload() { if(socialOpen) loadFriends(); else loadHosts(); }
+    private void loadHosts() {
+        if(busy || sessionId==null) return;
+        busy=true; error=null;
+        if(tiles.isEmpty()) showHosts(Collections.emptyList());
+        else present();
+        refresh.animate().rotationBy(360).setDuration(550).start();
+        new AsyncTask<Void,Void,List<ParsecApi.Host>>() {
+            Exception failure;
+            protected List<ParsecApi.Host> doInBackground(Void... v) {
+                try {return ParsecApi.listHosts(sessionId);}
+                catch(Exception ex){failure=ex;return null;}
+            }
+            protected void onPostExecute(List<ParsecApi.Host> result) {
+                if(isDestroyed() || isFinishing()) return;
+                busy=false;
+                if(looksLikeAuthFailure(failure)) {
+                    settings.clearSession();
+                    startActivity(new Intent(HostListActivity.this,LoginActivity.class)
+                        .setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_NEW_TASK));
+                    finish(); return;
                 }
-                int total = hosts.size();
-                String grammar = total == 1 ? "host" : "hosts";
-                hostCount.setText(total + " " + grammar);
-                SimpleDateFormat fmt = new SimpleDateFormat("M/d h:mm a", Locale.US);
-                refreshTime.setText("Last refreshed " + fmt.format(new Date()));
-                if (total == 0) {
-                    TextView empty = new TextView(HostListActivity.this);
-                    empty.setText("No hosts available");
-                    empty.setTextColor(MaterialUi.color(HostListActivity.this,
-                            com.google.android.material.R.attr.colorOnSurfaceVariant));
-                    empty.setGravity(Gravity.CENTER);
-                    empty.setPadding(0, dp(48), 0, 0);
-                    hostsContainer.addView(empty);
-                    return;
-                }
-                for (ParsecApi.Host h : hosts) {
-                    hostsContainer.addView(makeHostCard(h));
-                }
+                if(result==null) {
+                    error="Couldn’t refresh computers";
+                    if(!hosts.isEmpty()) { Toast.makeText(HostListActivity.this,error,Toast.LENGTH_SHORT).show(); return; }
+                    result=Collections.emptyList();
+                } else refreshed=android.text.format.DateFormat.getTimeFormat(HostListActivity.this).format(new Date());
+                showHosts(result);
+                refresh.setContentDescription(refreshed.isEmpty()?"Refresh":"Refresh, last checked "+refreshed);
             }
         }.execute();
     }
 
-    private View makeHostCard(final ParsecApi.Host h) {
-        MaterialCardView card = new MaterialCardView(this);
-        card.setCardBackgroundColor(MaterialUi.color(this,
-                com.google.android.material.R.attr.colorSurfaceContainerHigh));
-        card.setRadius(dp(20));
-        card.setStrokeWidth(0);
-        card.setCardElevation(dp(0));
-        card.setUseCompatPadding(false);
-
-        LinearLayout inner = new LinearLayout(this);
-        inner.setOrientation(LinearLayout.HORIZONTAL);
-        inner.setGravity(Gravity.CENTER_VERTICAL);
-        int p = dp(16);
-        inner.setPadding(p, p, p, p);
-
-        // Avatar with logo
-        FrameLayout avatarWrap = new FrameLayout(this);
-        GradientDrawable g = new GradientDrawable();
-        g.setShape(GradientDrawable.RECTANGLE);
-        g.setColor(MaterialUi.color(this,
-                com.google.android.material.R.attr.colorPrimaryContainer));
-        g.setCornerRadius(dp(16));
-        avatarWrap.setBackground(g);
-        ImageView ic = new ImageView(this);
-        ic.setImageResource(R.drawable.parsec_logo);
-        FrameLayout.LayoutParams icLp = new FrameLayout.LayoutParams(
-                dp(40), dp(40), Gravity.CENTER);
-        avatarWrap.addView(ic, icLp);
-        LinearLayout.LayoutParams awLp = new LinearLayout.LayoutParams(dp(56), dp(56));
-        awLp.rightMargin = dp(14);
-        inner.addView(avatarWrap, awLp);
-
-        LinearLayout textCol = new LinearLayout(this);
-        textCol.setOrientation(LinearLayout.VERTICAL);
-        TextView name = new TextView(this);
-        name.setText(h.name.isEmpty() ? "Unnamed host" : h.name);
-        name.setTextColor(MaterialUi.color(this,
-                com.google.android.material.R.attr.colorOnSurface));
-        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        textCol.addView(name);
-
-        TextView sub = new TextView(this);
-        sub.setText(h.userName.isEmpty() ? (h.online ? "Online" : "Offline") : h.userName);
-        sub.setTextColor(MaterialUi.color(this,
-                com.google.android.material.R.attr.colorOnSurfaceVariant));
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        textCol.addView(sub);
-
-        LinearLayout.LayoutParams tcLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        inner.addView(textCol, tcLp);
-
-        MaterialButton connect = new MaterialButton(this);
-        connect.setText(h.online ? "Connect" : "Offline");
-        connect.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        connect.setEnabled(h.online && !h.peerId.isEmpty());
-        connect.setOnClickListener(v -> connectTo(h));
-        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
-        inner.addView(connect, cLp);
-
-        card.addView(inner);
-
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                Math.min(getResources().getDisplayMetrics().widthPixels - dp(32), dp(540)),
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.gravity = Gravity.CENTER_HORIZONTAL;
-        lp.bottomMargin = dp(12);
-        card.setLayoutParams(lp);
-        return card;
+    private void person(String display,int id,boolean self) {
+        LinearLayout r=row(); r.setPadding(d(15),0,d(15),0);
+        r.setFocusable(true); r.setBackground(states(this,0x350b162b,11));
+        r.setDefaultFocusHighlightEnabled(false);
+        ImageView avatar=new ImageView(this);
+        avatar.setBackground(shape(this,0xff4c6288,50,0)); avatar.setClipToOutline(true);
+        AvatarLoader.into(avatar,ParsecApi.avatarUrl(id),R.drawable.parsec_logo);
+        r.addView(avatar,d(44),d(44)); gap(r,19);
+        TextView n=label((display==null || display.isEmpty()?"User":display)+"  #"+id,17,WHITE);
+        n.setSingleLine(); n.setEllipsize(TextUtils.TruncateAt.END);
+        r.addView(n,new LinearLayout.LayoutParams(0,W,1));
+        if(self) r.addView(label("You",14,BLUE));
+        people.addView(r,d(510),d(66)); gap(people,5);
+    }
+    private void loadFriends() {
+        if(loadingFriends || sessionId==null)return;
+        loadingFriends=true;
+        people.removeAllViews();
+        people.addView(label("Loading friends…",23,WHITE));
+        new AsyncTask<Void,Void,Void>() {
+            ParsecApi.SelfUser self;
+            List<ParsecApi.Friend> list;
+            protected Void doInBackground(Void... v) {
+                try {self=ParsecApi.getSelfInfo(sessionId);} catch(Exception ignored){}
+                try {list=ParsecApi.listFriends(sessionId);} catch(Exception ignored){}
+                return null;
+            }
+            protected void onPostExecute(Void v) {
+                if(isDestroyed()||isFinishing())return;
+                loadingFriends=false;loadedFriends=list!=null;
+                people.removeAllViews();social.scrollTo(0,0);
+                people.addView(label(list==null?"Couldn’t load friends":"Friends  ·  "+list.size(),26,WHITE));
+                gap(people,20);
+                if(self!=null) person(self.name,self.id,true);
+                if(list==null) people.addView(pill(HostListActivity.this,"Try again",HostListActivity.this::loadFriends),d(180),d(48));
+                else for(ParsecApi.Friend f:list) person(f.userName,f.userId,false);
+                appear(people);
+            }
+        }.execute();
     }
 
+    @Override protected void onResume() { super.onResume(); present(); }
+    @Override public void onWindowFocusChanged(boolean focus) {
+        super.onWindowFocusChanged(focus);
+        if(focus) immersive(this);
+    }
+    @Override public boolean dispatchKeyEvent(KeyEvent e) {
+        if(Sheet.handle(this,e))return true;
+        int k=e.getKeyCode();
+        boolean down=e.getAction()==KeyEvent.ACTION_DOWN;
+        if(k==KeyEvent.KEYCODE_BUTTON_B) {
+            if(down && e.getRepeatCount()==0) getOnBackPressedDispatcher().onBackPressed();
+            return true;
+        }
+        if(k==KeyEvent.KEYCODE_BUTTON_A) {
+            if(down && e.getRepeatCount()==0) {
+                if(getCurrentFocus()!=null) getCurrentFocus().performClick();
+                else if(settingsOverlay==null && !socialOpen && !tiles.isEmpty()) tiles.get(selected).requestFocusFromTouch();
+            }
+            return true;
+        }
+        if(settingsOverlay==null) {
+            if(k==KeyEvent.KEYCODE_BUTTON_L1 || k==KeyEvent.KEYCODE_BUTTON_R1) {
+                if(down && e.getRepeatCount()==0) switchTab(k==KeyEvent.KEYCODE_BUTTON_R1);
+                return true;
+            }
+            if(!socialOpen && !tiles.isEmpty() && down) {
+                View f=getCurrentFocus();
+                if(f==null) {tiles.get(selected).requestFocusFromTouch();return true;}
+                if(f instanceof Tile) {
+                    if(k==KeyEvent.KEYCODE_DPAD_DOWN) {action.requestFocusFromTouch();return true;}
+                    if(k==KeyEvent.KEYCODE_DPAD_UP) {computers.requestFocusFromTouch();return true;}
+                } else if((f==action || f==more) && k==KeyEvent.KEYCODE_DPAD_UP
+                        || f!=null && f.getParent()==top && k==KeyEvent.KEYCODE_DPAD_DOWN) {
+                    tiles.get(selected).requestFocusFromTouch(); return true;
+                }
+            }
+        }
+        return super.dispatchKeyEvent(e);
+    }
+    private void openSettings(int section) {
+        if(settingsOverlay!=null) return;
+        beforeSettings=getCurrentFocus();
+        settingsOverlay=SettingsPanel.build(this,settings,this::closeSettings,section);
+        root.getChildAt(1).setVisibility(View.INVISIBLE);
+        root.addView(settingsOverlay,F,F);
+    }
+    private void closeSettings() {
+        if(settingsOverlay==null)return;
+        root.removeView(settingsOverlay);settingsOverlay=null;
+        root.getChildAt(1).setVisibility(View.VISIBLE);present();
+        if(beforeSettings!=null && beforeSettings.isShown()) beforeSettings.requestFocusFromTouch();
+        else if(!socialOpen && !tiles.isEmpty()) tiles.get(selected).requestFocusFromTouch();
+    }
     private void connectTo(ParsecApi.Host h) {
         Intent i = new Intent(this, ParsecActivity.class);
         i.putExtra(LoginActivity.EXTRA_SESSION_ID, sessionId);
@@ -516,13 +434,7 @@ public class HostListActivity extends AppCompatActivity {
     }
 
     private void confirmLogout() {
-        new MaterialAlertDialogBuilder(this)
-                .setTitle("Log out?")
-                .setMessage("This removes your login from this device and asks Parsec to "
-                        + "end the session.")
-                .setPositiveButton("Log out", (d, w) -> doLogout())
-                .setNegativeButton("Cancel", null)
-                .show();
+        new Sheet(this).prompt("Log out?","This ends your Parsec session on this device.",null,"Log out",this::doLogout);
     }
 
     private void doLogout() {
@@ -556,60 +468,5 @@ public class HostListActivity extends AppCompatActivity {
         return low.contains("401") || low.contains("403")
                 || low.contains("unauthor") || low.contains("forbidden")
                 || low.contains("invalid session") || low.contains("expired");
-    }
-
-    // ===== Loading overlay =====
-    private void showLoading(String msg) {
-        hideLoading();
-        loadingOverlay = new FrameLayout(this);
-        loadingOverlay.setBackgroundColor(0xCC000000);
-        loadingOverlay.setClickable(true);
-
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setGravity(Gravity.CENTER);
-        box.setBackground(MaterialUi.surfaceContainerHigh(this, dp(24)));
-        int p = dp(28);
-        box.setPadding(p, p, p, p);
-
-        CircularProgressIndicator spin = new CircularProgressIndicator(this);
-        spin.setIndeterminate(true);
-        spin.setIndicatorSize(dp(40));
-        box.addView(spin);
-
-        TextView t = new TextView(this);
-        t.setText(msg);
-        t.setTextColor(MaterialUi.color(this,
-                com.google.android.material.R.attr.colorOnSurface));
-        t.setPadding(0, dp(12), 0, 0);
-        box.addView(t);
-
-        loadingOverlay.addView(box, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER));
-        root.addView(loadingOverlay, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-    }
-
-    private void hideLoading() {
-        if (loadingOverlay != null) {
-            root.removeView(loadingOverlay);
-            loadingOverlay = null;
-        }
-    }
-
-    // ===== Settings overlay =====
-    private void openSettings() {
-        if (settingsOverlay != null) return;
-        settingsOverlay = SettingsPanel.build(this, settings, () -> closeSettings());
-        root.addView(settingsOverlay, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-    }
-
-    private void closeSettings() {
-        if (settingsOverlay != null) {
-            root.removeView(settingsOverlay);
-            settingsOverlay = null;
-        }
     }
 }

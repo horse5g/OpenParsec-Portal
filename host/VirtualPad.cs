@@ -31,7 +31,13 @@ sealed class VirtualPad : IDisposable
     static volatile VirtualPad? current;
     nuint server, device;
     uint bus;
-    public readonly Channel<byte[]> Feedback = Channel.CreateBounded<byte[]>(64);
+    // If a game floods the link with effects, keep the newest state for
+    // both sides instead of disconnecting the entire USB controller.
+    public readonly Channel<byte[]> Feedback = Channel.CreateBounded<byte[]>(
+        new BoundedChannelOptions(8) { FullMode=BoundedChannelFullMode.DropOldest });
+    readonly byte[] triggers = new byte[23];
+    readonly object inputLock = new();
+    long? lastInput;
 
     static void Check(byte result, string what) {
         if (result != 1) throw new IOException("Failed to " + what + ". Check usbip-win2 and port 3241.");
@@ -46,12 +52,38 @@ sealed class VirtualPad : IDisposable
                 IntPtr.Zero), "create DualSense");
             current = this;
             Check(SetDualSenseOutputCallback(device, output), "listen for trigger effects");
+            ReleaseInput();
         } catch { Dispose(); throw; }
     }
 
     public void Report(byte[] data) {
         if (data.Length != 64 || data[0] != 1) throw new IOException("Unexpected Portal input");
-        Check(SetDualSenseRawInputReport(device, data, 64), "send controller input");
+        lock (inputLock) {
+            Check(SetDualSenseRawInputReport(device, data, 64), "send controller input");
+            lastInput=Environment.TickCount64;
+        }
+    }
+
+    // Keep the USB handle alive across network sessions, but never leave
+    // a held button or analog trigger active while the Portal is absent.
+    public void ReleaseInput(bool onlyIfStale=false) {
+        lock (inputLock) {
+            if (onlyIfStale && (lastInput==null || Environment.TickCount64-lastInput.Value<250)) return;
+            byte[] idle=new byte[64];
+            idle[0]=1;
+            idle[1]=idle[2]=idle[3]=idle[4]=128;
+            idle[8]=8;
+            idle[33]=idle[37]=128;
+            Check(SetDualSenseRawInputReport(device,idle,64),"release controller input");
+            lastInput=null;
+        }
+    }
+
+    public void ClearFeedback() {
+        lock (triggers) {
+            Array.Clear(triggers);
+            while (Feedback.Reader.TryRead(out _)) {}
+        }
     }
 
     // DSOutputState begins with flags0; the two 11-byte effects are at 10 and 21.
@@ -61,11 +93,12 @@ sealed class VirtualPad : IDisposable
         if (pad == null || handle != pad.device || state == IntPtr.Zero) return;
         byte mask = (byte)(Marshal.ReadByte(state) & 12);
         if (mask == 0) return;
-        byte[] msg = new byte[23];
-        msg[0] = mask;
-        Marshal.Copy(state + 10, msg, 1, 22);
-        if (!pad.Feedback.Writer.TryWrite(msg))
-            pad.Feedback.Writer.TryComplete(new IOException("Feedback queue full"));
+        lock (pad.triggers) {
+            pad.triggers[0] |= mask;
+            if ((mask & 4)!=0) Marshal.Copy(state + 10, pad.triggers, 1, 11);
+            if ((mask & 8)!=0) Marshal.Copy(state + 21, pad.triggers, 12, 11);
+            pad.Feedback.Writer.TryWrite((byte[])pad.triggers.Clone());
+        }
     }
 
     public void Dispose() {

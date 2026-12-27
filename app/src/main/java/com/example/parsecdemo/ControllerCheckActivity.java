@@ -23,8 +23,7 @@ public final class ControllerCheckActivity extends Activity implements GamepadBr
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        FrameLayout layout = new FrameLayout(this);
-        layout.setBackgroundColor(0xff17131f);
+        FrameLayout layout = ConsoleUi.scene(this,true);
         preview = new View(this) {
             private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
             private void text(Canvas c, String s, int x, int y, int size, int color) {
@@ -35,43 +34,43 @@ public final class ControllerCheckActivity extends Activity implements GamepadBr
             }
             private void stick(Canvas c, int x, int index) {
                 float a = axes[index]/32767f, b = axes[index+1]/32767f;
-                paint.setColor(0xff342c43);
+                paint.setColor(0x65070e1e);
                 c.drawCircle(x, 203, 81, paint);
-                paint.setColor(0xff76628c);
+                paint.setColor(0xff607997);
                 c.drawLine(x-81,203,x+81,203,paint);
                 c.drawLine(x,122,x,284,paint);
-                paint.setColor(down[7+index/2] ? 0xffffffff : 0xffd8baff);
+                paint.setColor(down[7+index/2] ? 0xffffffff : 0xfface0ff);
                 c.drawCircle(x+67*a,203+67*b,14,paint);
-                text(c, String.format(Locale.US, "%+.2f    %+.2f",a,b),x,314,17,0xffede2ff);
+                text(c, String.format(Locale.US, "%+.2f    %+.2f",a,b),x,314,17,0xffd5e4f5);
                 int trigger = axes[4+index/2];
-                paint.setColor(0xff413752);
+                paint.setColor(0x80526c87);
                 c.drawRoundRect(x-80,340,x+80,350,5,5,paint);
-                paint.setColor(0xffcc9cff);
+                paint.setColor(0xff6dcaff);
                 c.drawRoundRect(x-80,340,x-80+160*trigger/32767f,350,5,5,paint);
-                text(c,(index==0 ? "L2   " : "R2   ")+Math.round(100f*trigger/32767)+"%",x,378,16,0xffd8baff);
+                text(c,(index==0 ? "L2   " : "R2   ")+Math.round(100f*trigger/32767)+"%",x,378,16,0xfface0ff);
             }
             @Override protected void onDraw(Canvas c) {
                 float s=Math.min(getWidth()/940f,getHeight()/490f);
                 c.translate((getWidth()-940*s)/2,(getHeight()-490*s)/2);
                 c.scale(s,s);
                 text(c,"Controller test",470,44,26,0xffffffff);
-                text(c,"Local preview  ·  Gamepad 1",470,77,16,0xffc7bdcf);
+                text(c,"Local preview  ·  Gamepad 1",470,77,16,0xffafc7e5);
                 stick(c,177,0);
                 stick(c,763,2);
                 for (int i=0;i<names.length;i++) {
                     int x=470+100*(i%3-1), y=146+50*(i/3);
-                    paint.setColor(down[i] ? 0xffd6b4ff : 0xff332b40);
+                    paint.setColor(down[i] ? 0xffb6e4ff : 0x26c2d9ff);
                     c.drawRoundRect(x-46,y-20,x+46,y+20,18,18,paint);
-                    text(c,names[i],x,y+6,16,down[i] ? 0xff211632 : 0xffe7ddf4);
+                    text(c,names[i],x,y+6,16,down[i] ? 0xff0e2138 : 0xffe1eeff);
                 }
                 text(c,last,470,432,20,0xffffffff);
-                text(c,bridge.status(),470,463,15,0xffc7bdcf);
+                text(c,bridge.status(),470,463,15,0xffafc7e5);
             }
         };
         layout.addView(preview,-1,-1);
         TextView close = new TextView(this);
         close.setText("‹  Back");
-        close.setTextColor(0xffd8baff);
+        close.setTextColor(0xfface0ff);
         close.setTextSize(18);
         close.setGravity(Gravity.CENTER);
         close.setOnClickListener(v -> finish());
@@ -79,12 +78,15 @@ public final class ControllerCheckActivity extends Activity implements GamepadBr
         layout.addView(close, new FrameLayout.LayoutParams((int)(108*d),(int)(60*d)));
         TextView link = new TextView(this);
         link.setText("DualSense  ›");
-        link.setTextColor(0xffd8baff);
+        link.setTextColor(0xfface0ff);
         link.setTextSize(18);
         link.setGravity(Gravity.CENTER);
         link.setOnClickListener(v -> startActivity(new android.content.Intent(this, DualSenseActivity.class)));
         layout.addView(link, new FrameLayout.LayoutParams((int)(160*d),(int)(60*d),Gravity.END));
+        ConsoleUi.interactive(close); ConsoleUi.interactive(link);
+        close.setBackground(ConsoleUi.states(this,0,10));link.setBackground(ConsoleUi.states(this,0,10));
         setContentView(layout);
+        ConsoleUi.appear(preview);
     }
 
     @Override public int axis(int id, int axis, int value) {

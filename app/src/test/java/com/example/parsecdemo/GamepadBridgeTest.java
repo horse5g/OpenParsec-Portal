@@ -98,6 +98,60 @@ public class GamepadBridgeTest implements GamepadBridge.Output {
         assertNull(DualSenseReports.triggers(new byte[22]));
     }
 
+    @Test public void overlayReportsReleaseAllControls() {
+        byte[] data=DualSenseReports.neutral();
+        assertEquals(64,data.length);
+        assertEquals(1,data[0]);
+        for(int i=1;i<=4;i++) assertEquals(128,data[i]&255);
+        assertEquals(8,data[8]);
+        assertEquals(128,data[33]&255);
+        assertEquals(128,data[37]&255);
+        for (int i : new int[]{5,6,9,10,11}) assertEquals(0,data[i]);
+    }
+
+    @Test public void overlayHoldsConnectionWithoutLeakingInput() throws Exception {
+        DualSenseReports.Input stream=new DualSenseReports.Input(0);
+        byte[] pad=DualSenseReports.neutral();
+        pad[8]=0x28;
+        pad[6]=(byte)255;
+        assertSame(pad,stream.next(0,false,pad,64));
+        for (int t=1;t<10000;t+=100) {
+            byte[] neutral=stream.next(t,true,pad,64);
+            assertEquals(8,neutral[8]);
+            assertEquals(0,neutral[6]);
+            assertTrue(stream.holding);
+            assertNull(stream.next(t+1,true,pad,64));
+        }
+        assertSame(pad,stream.next(10001,false,pad,64));
+        assertFalse(stream.holding);
+    }
+
+    @Test public void briefReportGapRecoversButLongLossDisconnects() throws Exception {
+        DualSenseReports.Input stream=new DualSenseReports.Input(0);
+        byte[] pad=DualSenseReports.neutral();
+        assertNull(stream.next(90,false,pad,0));
+        assertNotNull(stream.next(100,false,pad,0));
+        assertNotNull(stream.next(700,false,pad,0));
+        assertTrue(stream.holding);
+        assertSame(pad,stream.next(701,false,pad,64));
+        assertFalse(stream.holding);
+        assertThrows(java.io.IOException.class,()->stream.next(3701,false,pad,0));
+    }
+
+    @Test public void micPressIsLocalAndOnlyFiresOncePerHold() {
+        DualSenseReports.Mic mic=new DualSenseReports.Mic();
+        byte[] input=DualSenseReports.neutral();
+        input[10]=7;
+        assertTrue(mic.consume(input,64));
+        assertEquals(3,input[10]);
+        input[10]=7;
+        assertFalse(mic.consume(input,64));
+        assertEquals(3,input[10]);
+        assertFalse(mic.consume(input,64));
+        input[10]=4;
+        assertTrue(mic.consume(input,64));
+    }
+
     @Test public void stickCenterAndEnds() {
         assertEquals(0,GamepadInputHandler.scale(.04f,0));
         assertEquals(0,GamepadInputHandler.scale(-.06f,.1f));

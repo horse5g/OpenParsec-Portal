@@ -45,14 +45,20 @@ final class DualSenseLink {
 
     private final SharedPreferences settings;
     private final Listener listener;
+    private final Runnable micButton;
     private final boolean pairing;
     private final CountDownLatch accepted = new CountDownLatch(1);
     private final Thread thread;
     private volatile boolean closed;
+    private volatile boolean suspended;
     private volatile ServerSocket server;
     private volatile SSLSocket peer;
 
     DualSenseLink(Context c, boolean pairing, Listener listener) {
+        this(c,pairing,listener,null);
+    }
+    DualSenseLink(Context c,boolean pairing,Listener listener,Runnable micButton) {
+        this.micButton=micButton;
         this.settings = prefs(c);
         this.pairing = pairing;
         this.listener = listener;
@@ -61,6 +67,7 @@ final class DualSenseLink {
     }
 
     void confirm() { accepted.countDown(); }
+    void suspendInput(boolean pause) { suspended=pause; }
     void close() {
         closed = true;
         accepted.countDown();
@@ -145,8 +152,10 @@ final class DualSenseLink {
 
     private void stream(SSLSocket socket, DataInputStream in, OutputStream out) throws Exception {
         if (!available()) throw new IOException("No controller access");
-        socket.setSoTimeout(1800);
+        socket.setSoTimeout(3000);
         FileDescriptor fd = Os.open(NODE, OsConstants.O_RDWR | OsConstants.O_NONBLOCK | OsConstants.O_CLOEXEC, 0);
+        Object effects = new Object();
+        DualSenseReports.Input input=new DualSenseReports.Input(android.os.SystemClock.elapsedRealtime());
         Thread reader = new Thread(() -> {
             byte[] frame = new byte[DualSenseReports.OUTPUT];
             try {
@@ -156,7 +165,9 @@ final class DualSenseLink {
                     if (frame[0] == 0) continue; // heartbeat
                     byte[] report = DualSenseReports.triggers(frame);
                     if (report == null) throw new IOException("Bad feedback frame");
-                    write(fd, report);
+                    synchronized (effects) {
+                        if (!suspended && !input.holding && !closed) write(fd, report);
+                    }
                 }
             } catch (Exception e) {
                 if (!closed) Log.i(TAG, "Feedback ended: " + e);
@@ -174,11 +185,27 @@ final class DualSenseLink {
             p.events = (short) OsConstants.POLLIN;
             StructPollfd[] poll = {p};
             byte[] data = new byte[DualSenseReports.INPUT];
+            DualSenseReports.Mic mic=new DualSenseReports.Mic();
             while (!closed && !socket.isClosed()) {
-                if (Os.poll(poll, 500) <= 0 || (p.revents & OsConstants.POLLIN) == 0)
-                    throw new IOException("No controller reports");
-                int count = Os.read(fd, data, 0, data.length);
-                if (count == data.length && data[0] == 1) out.write(data);
+                int count=0;
+                try {
+                    if (Os.poll(poll, 100)>0) {
+                        if ((p.revents & (OsConstants.POLLHUP|OsConstants.POLLERR|OsConstants.POLLNVAL))!=0)
+                            throw new IOException("Controller removed");
+                        if ((p.revents & OsConstants.POLLIN)!=0)
+                            count=Os.read(fd,data,0,data.length);
+                    }
+                } catch (android.system.ErrnoException e) {
+                    if (e.errno!=OsConstants.EAGAIN && e.errno!=OsConstants.EINTR) throw e;
+                }
+                if(micButton!=null && mic.consume(data,count))
+                    MAIN.post(()->{ if(!closed && peer==socket)micButton.run(); });
+                boolean wasHolding=input.holding;
+                byte[] next=input.next(android.os.SystemClock.elapsedRealtime(),suspended,data,count);
+                if (!wasHolding && input.holding) {
+                    synchronized (effects) { write(fd,DualSenseReports.off()); }
+                }
+                if (next!=null) out.write(next);
             }
         } finally {
             closeSocket(socket);

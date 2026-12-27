@@ -36,20 +36,20 @@ public final class DualSenseActivity extends Activity {
         prefs = DualSenseLink.prefs(this);
         ScrollView root = new ScrollView(this);
         root.setFillViewport(true);
-        root.setBackgroundColor(0xff17131f);
+        FrameLayout scene=ConsoleUi.scene(this,true);
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setGravity(Gravity.CENTER);
         page.setPadding(dp(30),dp(18),dp(30),dp(18));
         root.addView(page,-1,-2);
-        TextView back = text(page, "‹  Back", 18, 0xffd8baff);
+        TextView back = text(page, "‹  Back", 18, 0xffa4daff);
         back.setGravity(Gravity.START);
         back.setOnClickListener(v -> finish());
         text(page, "DualSense passthrough", 26, 0xffffffff);
-        address = text(page, "", 19, 0xffd8baff);
-        text(page, "Run PortalDualSense.exe on your gaming PC. Keep both devices on the same Wi-Fi network.", 15, 0xffc7bdcf);
+        address = text(page, "", 19, 0xffa4daff);
+        text(page, "Run PortalDualSense.exe on your gaming PC. Keep both devices on the same Wi-Fi network.", 15, 0xffc8ddf3);
         message = text(page, "", 17, 0xffffffff);
-        code = text(page, "", 30, 0xffd8baff);
+        code = text(page, "", 30, 0xffa4daff);
         enabled = new Switch(this);
         enabled.setText("Use in games    ");
         enabled.setTextColor(0xffffffff);
@@ -70,17 +70,27 @@ public final class DualSenseActivity extends Activity {
                 message.setText("Confirm on the PC to finish pairing.");
             } else reset(null);
         });
-        buttons.addView(action,dp(200),dp(54));
+        style(action,true);
+        buttons.addView(action,dp(200),dp(48));
         forget = new Button(this);
-        forget.setText("Forget PC");
+        forget.setText("Forget PC");style(forget,false);
+        buttons.addView(new Space(this),dp(12),1);
         forget.setOnClickListener(v -> {
             prefs.edit().clear().apply();
             reset(null);
         });
-        buttons.addView(forget,dp(148),dp(54));
+        buttons.addView(forget,dp(148),dp(48));
         page.addView(buttons,-2,-2);
-        text(page, "While connected, this page and your stream send controller input to the paired PC.\nThe game can control L2 and R2. Keep Built-in controller on in Settings.", 14, 0xffc7bdcf);
-        setContentView(root);
+        text(page, "While connected, this page and your stream send controller input to the paired PC.\nThe game can control L2 and R2. Keep Built-in controller on in Settings.", 14, 0xffc8ddf3);
+        scene.addView(root,-1,-1); setContentView(scene); ConsoleUi.appear(page);
+    }
+
+    private void style(Button b,boolean primary) {
+        b.setAllCaps(false);
+        b.setTextColor(primary?ConsoleUi.INK:ConsoleUi.WHITE);
+        b.setBackgroundTintList(null);
+        b.setBackground(primary?ConsoleUi.primaryStyle(this):ConsoleUi.states(this,0x24ffffff,32));
+        ConsoleUi.interactive(b);
     }
 
     private final Runnable retry = () -> reset(null);
