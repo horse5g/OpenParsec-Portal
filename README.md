@@ -1,128 +1,87 @@
-# <p align="center">![icon](app/src/main/res/drawable/parsec_logo.png) ![OpenParsec](app/src/main/res/drawable/openparsec_wordmark.png)</p>
+# OpenParsec Portal
 
-[![GitHub stars](https://img.shields.io/github/stars/nomadsgalaxy/OpenParsec?style=flat-square)](https://github.com/nomadsgalaxy/OpenParsec/stargazers)
-[![GitHub forks](https://img.shields.io/github/forks/nomadsgalaxy/OpenParsec?style=flat-square)](https://github.com/nomadsgalaxy/OpenParsec/network/members)
-[![GitHub issues](https://img.shields.io/github/issues/nomadsgalaxy/OpenParsec?style=flat-square)](https://github.com/nomadsgalaxy/OpenParsec/issues)
-[![GitHub pull requests](https://img.shields.io/github/issues-pr/nomadsgalaxy/OpenParsec?style=flat-square)](https://github.com/nomadsgalaxy/OpenParsec/pulls)
-[![GitHub license](https://img.shields.io/github/license/nomadsgalaxy/OpenParsec?style=flat-square)](https://github.com/nomadsgalaxy/OpenParsec/blob/main/LICENSE)
-[![GitHub contributors](https://img.shields.io/github/contributors/nomadsgalaxy/OpenParsec?style=flat-square)](https://github.com/nomadsgalaxy/OpenParsec/graphs/contributors)
-[![Latest release](https://img.shields.io/github/v/release/nomadsgalaxy/OpenParsec?style=flat-square)](https://github.com/nomadsgalaxy/OpenParsec/releases/latest)
+An unofficial Android client for streaming a Parsec host to a **PlayStation Portal**. This fork of [OpenParsec for Android](https://github.com/nomadsgalaxy/OpenParsec) adds support for the Portal’s built-in controls, wired audio and optional DualSense adaptive triggers.
 
-An unofficial Android port of [hugeBlack/OpenParsec][upstream], the open-source
-Parsec remote-desktop client. Connects to a Parsec host PC with the same
-account-based flow as the official Parsec client.
+**Current source** · `0.2.1-portal.5` · Android ARM64 · `com.psportal.openparsec`
 
-> Originally an iOS/SwiftUI project by [hugeBlack][upstream-author].
-> Android port (Java, Material 3) by [NomadsGalaxy](https://github.com/nomadsgalaxy).
+You’ll need a Portal that can already install Android apps and a PC set up as a Parsec host. The project includes the Android client and an optional Windows x64 helper. Portal Tools is a separate companion app.
 
-[upstream]: https://github.com/hugeBlack/OpenParsec
-[upstream-author]: https://github.com/hugeBlack
+## What changed
 
-For my other projects, check out [my website][website] and [my discord][discord]
+| Feature | How to use it |
+| --- | --- |
+| Built-in controller | Open **Test controller** before signing in, or go to **Settings → Controller → Test controller**. Check both sticks, the D-pad, buttons and analog triggers locally. |
+| Combined touch and physical input | In standard mode both control the same player. Touch takes priority on an axis until you release it. |
+| Adaptive triggers | Pair the [Windows helper](host/README.txt) under **Settings → Controller → DualSense passthrough**. Supported games can send L2 and R2 effects back to the Portal. |
+| Hide UI | Open the floating session menu and tap **Hide UI**. Swipe inward from either side or press Back once to restore the controls. A four-finger tap also restores and resets the overlays. |
+| Headphone routing | The client prefers the wired jack, then an external USB audio device, then Android’s default output. It skips the internal controller and PlayStation Link adapter when selecting USB headphones. |
+| Audio recovery | The player uses Android’s regular mixer and a dedicated playback thread. It drops stale audio on output changes and reopens playback after repeated write timeouts. |
+| Fine volume | With Portal Tools, use **Quick Controls → OpenParsec Volume** or the stream slider in the shade. There are 64 gain steps plus mute. Hardware buttons still change Android media volume. |
 
-[website]: https://nomadsgalaxy.com
+The client retains upstream’s touchpad and direct-touch modes, draggable mouse controls, keyboard shortcuts and display settings. It has a separate login and preferences from upstream. Upstream APK update prompts are disabled.
 
-[discord]: https://discord.gg/pqCVFkahUt
+## Start with standard controller mode
 
----
+1. Install the client, open **Test controller** and check that the buttons respond.
+2. Leave **Built-in controller** enabled. Install Parsec’s virtual gamepad driver on the host for standard gamepad input.
+3. Sign in, connect to your PC and press Cross. On Windows, run `joy.cpl` to check that the host sees input.
+4. For diagnostics, enable **Graphics → Show Performance Stats**. The gamepad counter shows updates accepted by the local SDK. Check the host separately to confirm delivery.
 
-## Download
+Standard input and automatic headphone selection work without the Windows helper. To let Android choose the output instead, turn off **Auto Headphones** in Portal Tools. The client’s own routing only affects its stream.
 
-**If you have v0.2.0 or older, please update now.** v0.2.1 is a security update. The key that
-signed older versions was public, so someone could make a fake update that Android would accept.
-Only install OpenParsec from this repo.
+## Optional DualSense passthrough
 
-Grab the latest signed APK from [Releases](../../releases/latest) and side-load it.
-You may need to enable *Install unknown apps* for your browser or file manager.
+This mode needs a Windows x64 host, a private LAN and a compatible Portal with read/write access to `/dev/dualsense`. The helper uses [libVIIPER](https://github.com/DualSenseClient/VIIPER/tree/v1.0.1) and the [usbip-win2 driver](https://github.com/vadimgrn/usbip-win2/releases/tag/v.0.9.8.1).
 
-To check a download, compare the APK's SHA-256 with the one in its release notes.
-Releases after v0.2.0 are signed with this certificate, which you can check with
-`apksigner verify --min-sdk-version 28 --print-certs <apk>`:
+1. Build the helper below and follow the [driver and pairing instructions](host/README.txt).
+2. On the Portal, open **Settings → Controller → DualSense passthrough → Pair PC**. Start `PortalDualSense.exe` on the gaming PC and enter the address shown on the Portal.
+3. Compare all three code groups and confirm on both devices only if they match. Enable **Use in games** and leave the helper running. Later launches reconnect automatically. Use `--address` if the Portal’s IP changes.
 
-```
-c699b999820f41aad8b29554faf1ad390d5d11cdd63a8c449755d84be19f0f5f
-```
+While linked, the app suspends the standard gamepad and touch pad to prevent duplicate input. Standard input resumes if the helper disconnects. The helper stays paired to one PC independently of Parsec host selection. **Turn off passthrough before streaming another PC.** Keep the connection on a trusted LAN and do not forward TCP port 48627.
 
-The app has a built-in update checker that polls this repository's
-`releases/latest` once every 24 hours and offers a one-tap download when a
-newer tag is available. It can be skipped per-version from the prompt.
-
-## Features
-
-- **Touchpad and direct-touch input modes** with a draggable cursor
-- **Pill-shaped on-screen mouse-button row** (L / M / R) with press-and-hold
-  semantics for click-and-drag and middle-button scroll. The row is freely
-  draggable; position persists across sessions
-- **IME accessory bar** above the soft keyboard with modifier keys
-  (Ctrl / Alt / ⊞ / Shift), arrows, Home/End, PgUp/PgDn, Ins/Del, Esc, Tab,
-  F1–F12. Long-press modifiers to lock for chording
-- **Foldable-aware layout** — when the keyboard opens, the desktop view
-  absorbs the IME into existing letterbox space first so the GL surface and
-  soft keyboard share screen real estate. Auto-resets touch + cursor state
-  across fold/unfold to recover from dropped gestures
-- **Display-cutout aware** placement so overlays steer clear of camera
-  punch-outs
-- **Material 3 dynamic theming** (system / light / dark)
-- **4-finger tap** anywhere in-session resets the FAB and mouse-button row
-  to their default positions — a safety hatch if you drag them offscreen
-- **Ctrl+Alt+Del** buried in the in-session FAB menu so it's never fired by
-  accident (requires `host_ctrl_alt_del=1` on the host's Parsec config)
+Adaptive triggers depend on game support. HD haptics, controller audio and light effects are outside the scope of this bridge. The simulated USB test exercises trigger feedback. Check driver attachment and game compatibility on your own host.
 
 ## Build from source
 
-```bash
-git clone https://github.com/nomadsgalaxy/OpenParsec.git
-cd OpenParsec
-./gradlew assembleRelease
+Clone this repository and run the following commands from its root.
+
+```sh
+git clone https://github.com/horse5g/OpenParsec-Portal.git
+cd OpenParsec-Portal
 ```
 
-The APK lands at `app/build/outputs/apk/release/app-release-unsigned.apk`. It is
-unsigned because the signing key only exists in this repo's GitHub Actions
-secrets. If you want a build you can install straight away, run
-`./gradlew assembleDebug` instead. That one is signed with your own debug key, so
-you have to uninstall the release version first.
+### Android
 
-Requirements:
+Use JDK 17, Android SDK 35, NDK `27.1.12297006` and CMake `3.22.1`. Set `ANDROID_HOME` or configure `sdk.dir` in a local `local.properties` file.
 
-- Android SDK with API 34
-- NDK `26.3.11579264` (gradle pulls it automatically)
-- Java 17
-
-## Known limitations
-
-**The Parsec SDK includes an old OpenSSL.** Parsec's `libparsec.so` has OpenSSL
-1.1.0c (November 2016) built into it, and that version no longer gets security
-fixes. The SDK is closed source, so I can't patch it here, and Parsec has taken
-its public SDK repository down, so there's no official newer build to switch to.
-
-In practice, this affects the connection to Parsec's signaling server and the
-stream to your host. Most of the published OpenSSL bugs that apply to a client
-are crashes or hangs, caused by a malicious server or host, or by someone on the
-network path. Logging in and loading your host list use Android's own TLS, so
-they aren't affected. Only connect to hosts you trust, and if you need a fully
-patched client, use the official Parsec app.
-
-## Project layout
-
-```
-app/                       Android module
-  src/main/java/.../       Activities, IME, FAB, settings
-  src/main/cpp/            JNI shim around the Parsec SDK
-  src/main/res/            Material 3 resources, themes, drawables
-sdk/                       Parsec SDK headers
-app/libs/                  Pre-built Parsec SDK native libraries per ABI
+```powershell
+.\gradlew.bat :app:assembleDebug :app:testReleaseUnitTest :app:assembleRelease
 ```
 
-## License
+On Linux or macOS, use `bash gradlew` in place of `.\gradlew.bat`.
 
-This port retains the upstream OpenParsec [LICENSE](LICENSE). Parsec SDK
-binaries are redistributed under their original Parsec terms.
+- **Debug** builds to `app/build/outputs/apk/debug/app-debug.apk` and uses the separate `.testbuild` package. It can coexist with the release app. Portal Tools shares its audio settings only with the release package.
+- **Release** builds to `app/build/outputs/apk/release/app-release-unsigned.apk`. Sign it with your own Android signing key before installing. Keep the same key for future in-place updates.
 
-## Credits
+### Windows helper
 
-- [hugeBlack](https://github.com/hugeBlack) — original OpenParsec iOS client
-  that this port mirrors design-wise
-- [Parsec](https://parsec.app) — the underlying remote-desktop SDK
+Use PowerShell 7 and the .NET 10 or 11 SDK on Windows x64.
 
-The iOS source from before the Android rewrite is preserved on the
-[`ios-legacy`](../../tree/ios-legacy) branch.
+```powershell
+.\host\build.ps1
+.\app\build\PC-single\PortalDualSense.exe --check
+```
+
+The build downloads and verifies libVIIPER, then bundles the library and .NET runtime into one executable. It also writes `PortalDualSense.exe` and `PortalDualSense-win-x64.zip` to the parent of the repository. The local check needs neither a driver nor a Portal.
+
+## Testing and privacy
+
+See [Portal implementation and test notes](PORTAL.md) for the controller, audio and overlay tests. Keep signing keys, local configuration, logs, pairing codes and the helper’s `%LOCALAPPDATA%\OpenParsecPortal` folder private.
+
+The inherited Parsec SDK includes an older OpenSSL build. Connect only to trusted hosts. See [upstream’s limitations](https://github.com/nomadsgalaxy/OpenParsec#known-limitations) for details.
+
+## Credits and license
+
+Based on [NomadsGalaxy’s Android port](https://github.com/nomadsgalaxy/OpenParsec/tree/5f7ffc2e4d2bad5d595ff3114c523d5f172ac74a) of [hugeBlack’s OpenParsec](https://github.com/hugeBlack/OpenParsec). Streaming uses the [Parsec](https://parsec.app) SDK.
+
+This fork retains the upstream [GPLv3 license](LICENSE). The bundled Parsec SDK binaries remain subject to their original terms. The Windows helper package includes libVIIPER’s license notices and the helper source.

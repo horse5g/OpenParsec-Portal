@@ -91,6 +91,9 @@ public final class Settings {
 
     public int decoderSoftwareFlag() { return decoderCompatibility() ? 1 : 0; }
 
+    public boolean physicalController() { return sp.getBoolean("physicalController", true); }
+    public void physicalController(boolean v) { sp.edit().putBoolean("physicalController", v).apply(); }
+
     public boolean noOverlay() { return sp.getBoolean("noOverlay", false); }
     public void noOverlay(boolean v) { sp.edit().putBoolean("noOverlay", v).apply(); }
 

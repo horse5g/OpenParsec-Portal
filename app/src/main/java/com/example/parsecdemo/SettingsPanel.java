@@ -83,6 +83,19 @@ public final class SettingsPanel {
         int side = dp(a, 16);
         list.setPadding(side, dp(a, 4), side, dp(a, 24));
 
+        list.addView(catTitle(a, "Controller"));
+        LinearLayout controller = catCard(a);
+        controller.addView(rowToggle(a, "Built-in controller",
+                s.physicalController(), s::physicalController));
+        addDivider(a, controller);
+        controller.addView(rowAction(a, "DualSense passthrough",
+                DualSenseLink.enabled(a) ? "Paired · Manage PC and adaptive triggers" : "Pair the Windows helper over Wi-Fi",
+                () -> a.startActivity(new android.content.Intent(a, DualSenseActivity.class))));
+        addDivider(a, controller);
+        controller.addView(rowAction(a, "Test controller", "Check buttons, sticks and triggers locally",
+                () -> a.startActivity(new android.content.Intent(a, ControllerCheckActivity.class))));
+        list.addView(controller);
+
         // Interactivity
         list.addView(catTitle(a, "Interactivity"));
         LinearLayout interact = catCard(a);
@@ -157,14 +170,9 @@ public final class SettingsPanel {
         misc.addView(rowToggle(a, "Show Keyboard Button", s.showKeyboardButton(), s::showKeyboardButton));
         list.addView(misc);
 
-        // About — version + manual update check
         list.addView(catTitle(a, "About"));
         LinearLayout about = catCard(a);
-        about.addView(rowAction(a, "Version", "v" + BuildConfig.VERSION_NAME, null));
-        addDivider(a, about);
-        about.addView(rowAction(a, "Check for updates",
-                "Look for a newer release on GitHub now",
-                () -> UpdateChecker.checkInteractive(a)));
+        about.addView(rowAction(a, "OpenParsec Portal", "v" + BuildConfig.VERSION_NAME, null));
         list.addView(about);
 
         TextView credit = new TextView(a);

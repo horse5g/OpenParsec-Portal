@@ -25,3 +25,22 @@ keystore.properties
 *.keystore
 *.p12
 lineage.bin
+
+*.env
+*.pfx
+*.pem
+*.key
+*.pkcs12
+*.idsig
+*.apk
+*.aab
+/portal-controller.png
+
+# Windows helper outputs and local pairing state
+/host/bin/
+/host/obj/
+test-pairing/
+portal.sha256
+address.txt
+PortalDualSense.exe
+PortalDualSense-win-x64.zip

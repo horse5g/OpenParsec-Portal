@@ -1,176 +1,139 @@
 package com.example.parsecdemo;
 
+import android.content.Context;
+import android.hardware.input.InputManager;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 
 import parsec.bindings.Parsec;
 
-/**
- * Translates Android KeyEvent + MotionEvent from physical/integrated gamepads
- * (Xbox controllers, ROG Phone shoulders, Razer Edge sticks, etc.) into
- * Parsec gamepad messages. Pure static dispatcher — call from
- * Activity.dispatchKeyEvent / dispatchGenericMotionEvent.
- */
-public final class GamepadInputHandler {
+/** Per-session translation of Android gamepad reports, including the Portal's
+ * composite keyboard/gamepad/joystick device. No global key capture. */
+final class GamepadInputHandler implements InputManager.InputDeviceListener {
+    private final GamepadBridge.Source pad;
+    private InputManager manager;
+    private int active = -1;
+    private int keys, hat;
 
-    /** Stable virtual gamepad id used for ALL physical gamepad input.
-     *  Distinct from the virtual on-screen pad ({@code 1}) so a user with both
-     *  doesn't have one pad masking the other on the host. */
-    public static final int PHYSICAL_GAMEPAD_ID = 2;
+    GamepadInputHandler(GamepadBridge.Source pad) { this.pad = pad; }
 
-    private GamepadInputHandler() {}
-
-    /** Returns true if the given input device looks like a gamepad/joystick.
-     *  Used to gate dispatch — non-gamepad sources are ignored. */
-    public static boolean isGamepadSource(int source) {
-        return (source & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
-                || (source & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+    void start(Context context) {
+        manager = context.getSystemService(InputManager.class);
+        manager.registerInputDeviceListener(this, null);
     }
 
-    /** Forward a KeyEvent to Parsec. Returns true if the event was consumed. */
-    public static boolean handleKeyEvent(Parsec parsec, KeyEvent ev) {
-        if (parsec == null) return false;
-        if (!isGamepadSource(ev.getSource())) return false;
-        int parsecBtn = mapKey(ev.getKeyCode());
-        if (parsecBtn < 0) return false;
-        if (ev.getAction() == KeyEvent.ACTION_DOWN) {
-            parsec.clientSendGamepadButton(PHYSICAL_GAMEPAD_ID, parsecBtn, true);
-            return true;
-        }
-        if (ev.getAction() == KeyEvent.ACTION_UP) {
-            parsec.clientSendGamepadButton(PHYSICAL_GAMEPAD_ID, parsecBtn, false);
-            return true;
-        }
-        return false;
+    void stop() {
+        if (manager != null) manager.unregisterInputDeviceListener(this);
+        manager = null;
+        release();
     }
 
-    /** Forward a generic MotionEvent (stick / trigger axis updates) to
-     *  Parsec. Returns true if the event was consumed. */
-    public static boolean handleMotionEvent(Parsec parsec, MotionEvent ev) {
-        if (parsec == null) return false;
-        if (!isGamepadSource(ev.getSource())) return false;
-        if (ev.getAction() != MotionEvent.ACTION_MOVE) return false;
+    void release() {
+        keys = hat = 0;
+        active = -1;
+        pad.release();
+    }
 
+    @Override public void onInputDeviceAdded(int id) {}
+    @Override public void onInputDeviceRemoved(int id) {
+        if (id == active) release();
+    }
+    @Override public void onInputDeviceChanged(int id) {
+        if (id == active) {
+            InputDevice d = InputDevice.getDevice(id);
+            if (!isPad(d) || !d.isEnabled()) release();
+        }
+    }
+
+    static boolean isPad(InputDevice device) {
+        return device != null && !device.isVirtual()
+                && (device.supportsSource(InputDevice.SOURCE_GAMEPAD)
+                || device.supportsSource(InputDevice.SOURCE_JOYSTICK));
+    }
+
+    private void select(int id) {
+        if (active != id) {
+            release();
+            active = id;
+        }
+    }
+
+    boolean handleKeyEvent(KeyEvent ev) {
         InputDevice dev = ev.getDevice();
-        // Left thumbstick
-        sendAxis(parsec, dev, ev, MotionEvent.AXIS_X,  Parsec.GAMEPAD_AXIS_LX, false);
-        sendAxis(parsec, dev, ev, MotionEvent.AXIS_Y,  Parsec.GAMEPAD_AXIS_LY, false);
-        // Right thumbstick — Android exposes RX/RY on most controllers, but
-        // some (older Xbox, certain phone controllers) use Z/RZ instead.
-        // Try RX/RY first, fall back to Z/RZ if those axes don't exist.
-        if (hasAxis(dev, MotionEvent.AXIS_RX) || hasAxis(dev, MotionEvent.AXIS_RY)) {
-            sendAxis(parsec, dev, ev, MotionEvent.AXIS_RX, Parsec.GAMEPAD_AXIS_RX, false);
-            sendAxis(parsec, dev, ev, MotionEvent.AXIS_RY, Parsec.GAMEPAD_AXIS_RY, false);
-        } else {
-            sendAxis(parsec, dev, ev, MotionEvent.AXIS_Z,  Parsec.GAMEPAD_AXIS_RX, false);
-            sendAxis(parsec, dev, ev, MotionEvent.AXIS_RZ, Parsec.GAMEPAD_AXIS_RY, false);
+        // The event itself may be tagged KEYBOARD or DPAD even when the
+        // issuing device has gamepad capabilities.
+        if (!isPad(dev) && !ev.isFromSource(InputDevice.SOURCE_GAMEPAD)
+                && !ev.isFromSource(InputDevice.SOURCE_JOYSTICK)) return false;
+        int code = ev.getKeyCode();
+        boolean down = ev.getAction() == KeyEvent.ACTION_DOWN;
+        if (!down && ev.getAction() != KeyEvent.ACTION_UP) return false;
+        if (code == KeyEvent.KEYCODE_BUTTON_L2 || code == KeyEvent.KEYCODE_BUTTON_R2) {
+            boolean left = code == KeyEvent.KEYCODE_BUTTON_L2;
+            // DualSense also sends a digital key when the analog trigger moves.
+            // Only use the digital fallback on devices with no analog range.
+            if (!has(dev, left ? MotionEvent.AXIS_LTRIGGER : MotionEvent.AXIS_RTRIGGER)
+                    && !has(dev, left ? MotionEvent.AXIS_BRAKE : MotionEvent.AXIS_GAS)) {
+                select(ev.getDeviceId());
+                pad.onAxis(left ? Parsec.GAMEPAD_AXIS_TRIGGERL : Parsec.GAMEPAD_AXIS_TRIGGERR,
+                        down ? 32767 : 0);
+            }
+            return true;
         }
-
-        // Triggers — Android may expose them as LTRIGGER/RTRIGGER (0..1) or
-        // packed onto BRAKE/GAS. The trigger axes ride a 0..1 range, NOT
-        // -1..1 like the sticks, so they get a different normalizer.
-        sendTrigger(parsec, dev, ev,
-                MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_BRAKE,
-                Parsec.GAMEPAD_AXIS_TRIGGERL);
-        sendTrigger(parsec, dev, ev,
-                MotionEvent.AXIS_RTRIGGER, MotionEvent.AXIS_GAS,
-                Parsec.GAMEPAD_AXIS_TRIGGERR);
-
-        // HAT axes on many controllers represent the DPad. -1/0/+1.
-        float hatX = ev.getAxisValue(MotionEvent.AXIS_HAT_X);
-        float hatY = ev.getAxisValue(MotionEvent.AXIS_HAT_Y);
-        dispatchHat(parsec, hatX, hatY);
-
+        int button = mapKey(code);
+        if (button < 0) return false;
+        select(ev.getDeviceId());
+        int bit = 1 << button;
+        keys = down ? keys | bit : keys & ~bit;
+        pad.onButton(button, ((keys | hat) & bit) != 0);
         return true;
     }
 
-    /** Disconnect the physical gamepad from the host (releases all buttons /
-     *  zeroes axes). Call from onPause to avoid leaving "stuck" inputs on
-     *  the host when the user backgrounds the app. */
-    public static void unplug(Parsec parsec) {
-        if (parsec == null) return;
-        try { parsec.clientSendGamepadUnplug(PHYSICAL_GAMEPAD_ID); } catch (Throwable ignored) {}
-    }
-
-    // -------------------- internals --------------------
-
-    private static boolean hasAxis(InputDevice dev, int axis) {
+    boolean handleMotionEvent(MotionEvent ev) {
+        if (ev.getActionMasked() != MotionEvent.ACTION_MOVE
+                || !ev.isFromSource(InputDevice.SOURCE_JOYSTICK)) return false;
+        InputDevice dev = ev.getDevice();
         if (dev == null) return false;
-        InputDevice.MotionRange r = dev.getMotionRange(axis);
-        return r != null;
+        select(ev.getDeviceId());
+        stick(dev, ev, MotionEvent.AXIS_X, Parsec.GAMEPAD_AXIS_LX);
+        stick(dev, ev, MotionEvent.AXIS_Y, Parsec.GAMEPAD_AXIS_LY);
+        boolean z = has(dev, MotionEvent.AXIS_Z) && has(dev, MotionEvent.AXIS_RZ);
+        stick(dev, ev, z ? MotionEvent.AXIS_Z : MotionEvent.AXIS_RX, Parsec.GAMEPAD_AXIS_RX);
+        stick(dev, ev, z ? MotionEvent.AXIS_RZ : MotionEvent.AXIS_RY, Parsec.GAMEPAD_AXIS_RY);
+        trigger(dev, ev, MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_BRAKE, Parsec.GAMEPAD_AXIS_TRIGGERL);
+        trigger(dev, ev, MotionEvent.AXIS_RTRIGGER, MotionEvent.AXIS_GAS, Parsec.GAMEPAD_AXIS_TRIGGERR);
+
+        float x = ev.getAxisValue(MotionEvent.AXIS_HAT_X);
+        float y = ev.getAxisValue(MotionEvent.AXIS_HAT_Y);
+        hat = (x < -.5f ? 1 << Parsec.GAMEPAD_BUTTON_DPAD_LEFT : 0)
+                | (x > .5f ? 1 << Parsec.GAMEPAD_BUTTON_DPAD_RIGHT : 0)
+                | (y < -.5f ? 1 << Parsec.GAMEPAD_BUTTON_DPAD_UP : 0)
+                | (y > .5f ? 1 << Parsec.GAMEPAD_BUTTON_DPAD_DOWN : 0);
+        for (int b = Parsec.GAMEPAD_BUTTON_DPAD_UP; b <= Parsec.GAMEPAD_BUTTON_DPAD_RIGHT; b++)
+            pad.onButton(b, ((keys | hat) & (1 << b)) != 0);
+        return true;
     }
 
-    private static void sendAxis(Parsec parsec, InputDevice dev, MotionEvent ev,
-                                 int androidAxis, int parsecAxis, boolean invertY) {
-        if (dev == null) return;
-        InputDevice.MotionRange r = dev.getMotionRange(androidAxis);
-        if (r == null) return;
-        float raw = ev.getAxisValue(androidAxis);
-        // Apply the device's reported flat (deadzone). Below deadzone → 0.
-        float flat = r.getFlat();
-        if (Math.abs(raw) < flat) raw = 0f;
-        if (invertY) raw = -raw;
-        int scaled = Math.round(raw * 32767f);
-        if (scaled > 32767) scaled = 32767;
-        if (scaled < -32768) scaled = -32768;
-        parsec.clientSendGamepadAxis(PHYSICAL_GAMEPAD_ID, parsecAxis, scaled);
+    private static boolean has(InputDevice dev, int axis) {
+        return dev != null && dev.getMotionRange(axis, InputDevice.SOURCE_JOYSTICK) != null;
     }
 
-    private static void sendTrigger(Parsec parsec, InputDevice dev, MotionEvent ev,
-                                    int primaryAxis, int fallbackAxis, int parsecAxis) {
-        if (dev == null) return;
-        float raw = 0f;
-        InputDevice.MotionRange r = dev.getMotionRange(primaryAxis);
-        if (r != null) {
-            raw = ev.getAxisValue(primaryAxis);
-        } else {
-            r = dev.getMotionRange(fallbackAxis);
-            if (r != null) raw = ev.getAxisValue(fallbackAxis);
-        }
-        if (r == null) return;
-        float flat = r.getFlat();
-        if (raw < flat) raw = 0f;
-        // Trigger range is 0..1 → scale to 0..32767 (Parsec triggers ride the
-        // positive half of the int16 range; iOS reference does the same).
-        int scaled = Math.round(raw * 32767f);
-        if (scaled < 0) scaled = 0;
-        if (scaled > 32767) scaled = 32767;
-        parsec.clientSendGamepadAxis(PHYSICAL_GAMEPAD_ID, parsecAxis, scaled);
+    static int scale(float value, float flat) {
+        // The Portal reports zero flat even though the sticks drift slightly.
+        float dead = Math.min(.95f, Math.max(.055f, flat));
+        float magnitude = Math.min(1f, Math.max(0f, (Math.abs(value) - dead) / (1f - dead)));
+        return Math.round(Math.copySign(magnitude, value) * 32767f);
     }
 
-    // Track previous HAT state so we emit press / release pairs only on edge.
-    private static int lastHatX = 0, lastHatY = 0;
+    private void stick(InputDevice dev, MotionEvent ev, int axis, int target) {
+        InputDevice.MotionRange range = dev.getMotionRange(axis, InputDevice.SOURCE_JOYSTICK);
+        if (range != null) pad.onAxis(target, scale(ev.getAxisValue(axis), range.getFlat()));
+    }
 
-    private static void dispatchHat(Parsec parsec, float hx, float hy) {
-        int hxI = hx > 0.5f ? 1 : (hx < -0.5f ? -1 : 0);
-        int hyI = hy > 0.5f ? 1 : (hy < -0.5f ? -1 : 0);
-        if (hxI != lastHatX) {
-            if (lastHatX != 0) {
-                parsec.clientSendGamepadButton(PHYSICAL_GAMEPAD_ID,
-                        lastHatX > 0 ? Parsec.GAMEPAD_BUTTON_DPAD_RIGHT
-                                     : Parsec.GAMEPAD_BUTTON_DPAD_LEFT, false);
-            }
-            if (hxI != 0) {
-                parsec.clientSendGamepadButton(PHYSICAL_GAMEPAD_ID,
-                        hxI > 0 ? Parsec.GAMEPAD_BUTTON_DPAD_RIGHT
-                                : Parsec.GAMEPAD_BUTTON_DPAD_LEFT, true);
-            }
-            lastHatX = hxI;
-        }
-        if (hyI != lastHatY) {
-            if (lastHatY != 0) {
-                parsec.clientSendGamepadButton(PHYSICAL_GAMEPAD_ID,
-                        lastHatY > 0 ? Parsec.GAMEPAD_BUTTON_DPAD_DOWN
-                                     : Parsec.GAMEPAD_BUTTON_DPAD_UP, false);
-            }
-            if (hyI != 0) {
-                parsec.clientSendGamepadButton(PHYSICAL_GAMEPAD_ID,
-                        hyI > 0 ? Parsec.GAMEPAD_BUTTON_DPAD_DOWN
-                                : Parsec.GAMEPAD_BUTTON_DPAD_UP, true);
-            }
-            lastHatY = hyI;
-        }
+    private void trigger(InputDevice dev, MotionEvent ev, int axis, int fallback, int target) {
+        if (!has(dev, axis) && !has(dev, fallback)) return;
+        float value = Math.max(ev.getAxisValue(axis), ev.getAxisValue(fallback));
+        pad.onAxis(target, Math.round(Math.max(0f, Math.min(1f, value)) * 32767f));
     }
 
     private static int mapKey(int keyCode) {

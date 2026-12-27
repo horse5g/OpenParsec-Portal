@@ -47,6 +47,11 @@ public final class VirtualGamepad extends FrameLayout {
     /** pointerId → widget currently capturing that finger. */
     private final Map<Integer, Capturing> capture = new HashMap<>();
 
+    void releaseTouches() {
+        for (Capturing c : capture.values()) c.widget.onUp();
+        capture.clear();
+    }
+
     public VirtualGamepad(Context ctx, Listener l) {
         super(ctx);
         this.listener = l;
@@ -154,9 +159,11 @@ public final class VirtualGamepad extends FrameLayout {
                 }
                 return any;
             }
+            case MotionEvent.ACTION_CANCEL:
+                releaseTouches();
+                return true;
             case MotionEvent.ACTION_UP:
-            case MotionEvent.ACTION_POINTER_UP:
-            case MotionEvent.ACTION_CANCEL: {
+            case MotionEvent.ACTION_POINTER_UP: {
                 Capturing c = capture.remove(pid);
                 if (c != null) {
                     c.widget.onUp();

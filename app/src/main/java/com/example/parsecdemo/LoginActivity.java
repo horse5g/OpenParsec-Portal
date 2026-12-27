@@ -142,7 +142,16 @@ public class LoginActivity extends AppCompatActivity {
 
         setContentView(root);
 
-        UpdateChecker.checkInBackground(this);
+        // Official updates target a different package and signing certificate.
+        MaterialButton test = new MaterialButton(this, null,
+                com.google.android.material.R.attr.materialButtonOutlinedStyle);
+        test.setText("Test controller");
+        test.setOnClickListener(v -> startActivity(new android.content.Intent(this, ControllerCheckActivity.class)));
+        FrameLayout.LayoutParams testLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(52), Gravity.TOP | Gravity.END);
+        testLp.topMargin = dp(14);
+        testLp.rightMargin = dp(20);
+        root.addView(test, testLp);
     }
 
     private TextView buildCreditsView() {

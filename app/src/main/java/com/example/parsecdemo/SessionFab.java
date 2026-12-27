@@ -44,7 +44,7 @@ public final class SessionFab {
     private final Activity activity;
     private final FrameLayout root;
     private final FrameLayout fab;
-    private final List<Item> items;
+    private List<Item> items;
     private FrameLayout menu;
     private boolean menuOpen = false;
 
@@ -72,6 +72,7 @@ public final class SessionFab {
         container.setBackground(bg);
         container.setClickable(true);
         container.setFocusable(true);
+        container.setContentDescription("Session controls");
 
         ImageView icon = new ImageView(activity);
         icon.setImageResource(R.drawable.ic_tune);
@@ -103,6 +104,12 @@ public final class SessionFab {
     public void setVisible(boolean visible) {
         fab.setVisibility(visible ? View.VISIBLE : View.GONE);
         if (!visible) hideMenu();
+    }
+
+    void updateItems(List<Item> items) {
+        hideMenu();
+        this.items = items;
+        fab.bringToFront();
     }
 
     /** Snap the FAB back to a known-good visible position. Used as a recovery

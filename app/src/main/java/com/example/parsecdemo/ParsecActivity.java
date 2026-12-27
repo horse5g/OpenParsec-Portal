@@ -56,6 +56,10 @@ public class ParsecActivity extends Activity {
     private FrameLayout root;
     private FrameLayout debugGrid;
     private SessionFab fab;
+    // Temporary visibility is scoped to the stream, independent of Never Show Overlay.
+    private boolean uiHidden;
+    private Runnable unregisterReveal;
+    private MotionEvent edgeDown;
     private ImageButton keyboardButton;
     private EditText keyboardCapture;
     private boolean ignoreCaptureChange = false;
@@ -83,9 +87,57 @@ public class ParsecActivity extends Activity {
     private String connPeerId;
 
     /** Virtual on-screen gamepad overlay; null when hidden. */
+    private PortalPlayback playback;
+    private DualSenseLink dualSense;
+    private boolean resumed, linked;
+
+    private void updateLink() {
+        boolean shouldRun = resumed && hasWindowFocus() && settingsOverlay == null
+                && surface != null && parsec != null && !isReconnecting && settings != null
+                && settings.physicalController() && DualSenseLink.enabled(this);
+        if (!shouldRun) {
+            stopLink();
+        } else if (dualSense == null) {
+            dualSense = new DualSenseLink(this, false, (up, message, code) -> {
+                if (linked == up) return;
+                if (up && virtualGamepad != null) toggleVirtualGamepad();
+                controller.release();
+                linked = up;
+                gamepad.passthrough(up);
+                Toast.makeText(this, up ? "DualSense connected" : "Using standard gamepad",
+                        Toast.LENGTH_SHORT).show();
+            });
+        }
+    }
+
+    private void stopLink() {
+        if (dualSense != null) dualSense.close();
+        dualSense = null;
+        if (linked) {
+            controller.release();
+            linked = false;
+            gamepad.passthrough(false);
+        }
+    }
+
+    @Override public void onWindowFocusChanged(boolean focus) {
+        super.onWindowFocusChanged(focus);
+        updateLink();
+    }
+
     private VirtualGamepad virtualGamepad;
-    /** Stable id used for the on-screen pad's button/axis messages. */
-    private static final int VIRTUAL_GAMEPAD_ID = 1;
+    private final GamepadBridge gamepad = new GamepadBridge(new GamepadBridge.Output() {
+        @Override public int button(int id, int button, boolean pressed) {
+            return parsec == null ? -1 : parsec.clientSendGamepadButton(id, button, pressed);
+        }
+        @Override public int axis(int id, int axis, int value) {
+            return parsec == null ? -1 : parsec.clientSendGamepadAxis(id, axis, value);
+        }
+        @Override public void unplug(int id) {
+            if (parsec != null) parsec.clientSendGamepadUnplug(id);
+        }
+    });
+    private final GamepadInputHandler controller = new GamepadInputHandler(gamepad.physical);
 
     // ----- IO pump: cursor-mode, rumble, clipboard, stats (100ms tick) -----
     private android.os.Handler ioHandler;
@@ -242,6 +294,7 @@ public class ParsecActivity extends Activity {
     private void buildSessionFab() {
         List<SessionFab.Item> items = new ArrayList<>();
         items.add(new SessionFab.Item("Settings", () -> openSettings()));
+        items.add(new SessionFab.Item("Hide UI", this::hideSessionUi));
         // Label reflects the CURRENT mode; tapping toggles to the other mode.
         items.add(new SessionFab.Item(
                 settings.isTouchpadMode() ? "Mouse: Touchpad" : "Mouse: Direct",
@@ -251,7 +304,7 @@ public class ParsecActivity extends Activity {
                     settings.cursorMode(next);
                     if (surface != null) surface.setTrackpadMode(Settings.CURSOR_TOUCHPAD.equals(next));
                     updateMouseButtonRow();
-                    rebuildSessionFab();
+                    buildSessionFab();
                 }));
         // Ctrl+Alt+Del — buried in the menu so it isn't fired by accident
         items.add(new SessionFab.Item("Ctrl+Alt+Del", this::sendCtrlAltDel));
@@ -267,7 +320,7 @@ public class ParsecActivity extends Activity {
                 () -> {
                     if (surface == null) return;
                     surface.setZoomEnabled(!surface.isZoomEnabled());
-                    rebuildSessionFab();
+                    buildSessionFab();
                 }));
         // Push the phone's clipboard to the host (best-effort: depends on the
         // host honoring the user-data clipboard id).
@@ -275,8 +328,9 @@ public class ParsecActivity extends Activity {
         items.add(new SessionFab.Item("Reconnect", this::reconnectSession));
         items.add(new SessionFab.Item("Disconnect", true, this::finish));
 
-        fab = new SessionFab(this, root, items);
-        fab.setVisible(!settings.noOverlay());
+        if (fab == null) fab = new SessionFab(this, root, items);
+        else fab.updateItems(items);
+        fab.setVisible(controlsVisible());
     }
 
     private void buildMouseButtonRow() {
@@ -330,13 +384,72 @@ public class ParsecActivity extends Activity {
     private void updateMouseButtonRow() {
         if (mouseButtonRow == null) return;
         // Show only in touchpad mode; in direct mode the user taps the screen directly.
-        mouseButtonRow.setVisibility(settings.isTouchpadMode() && !settings.noOverlay()
+        mouseButtonRow.setVisibility(settings.isTouchpadMode() && controlsVisible()
                 ? View.VISIBLE : View.GONE);
     }
 
-    private void rebuildSessionFab() {
-        if (fab != null) fab.setVisible(false);
-        buildSessionFab();
+    private boolean controlsVisible() {
+        return !uiHidden && !settings.noOverlay();
+    }
+
+    private void syncSessionUi() {
+        fab.setVisible(controlsVisible());
+        updateMouseButtonRow();
+        updateKeyboardButton();
+        syncStatsHud();
+        if (virtualGamepad != null) virtualGamepad.setVisibility(uiHidden ? View.GONE : View.VISIBLE);
+    }
+
+    private void hideSessionUi() {
+        if (uiHidden) return;
+        uiHidden = true;
+        if (Build.VERSION.SDK_INT >= 33) registerReveal();
+        if (virtualGamepad != null) {
+            virtualGamepad.releaseTouches();
+            gamepad.touch.release();
+        }
+        if (mouseButtonRow != null && heldButtonCount > 0) {
+            long now = android.os.SystemClock.uptimeMillis();
+            MotionEvent cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0, 0, 0);
+            try { mouseButtonRow.dispatchTouchEvent(cancel); }
+            finally { cancel.recycle(); }
+        }
+        if (imeBar != null) {
+            imeBar.clearLatchedModifiers();
+            imeBar.setVisibility(View.GONE);
+        }
+        if (keyboardCapture != null) {
+            InputMethodManager imm = getSystemService(InputMethodManager.class);
+            if (imm != null) imm.hideSoftInputFromWindow(keyboardCapture.getWindowToken(), 0);
+            keyboardCapture.clearFocus();
+        }
+        syncSessionUi();
+        Toast.makeText(this, "Swipe back to show controls", Toast.LENGTH_SHORT).show();
+    }
+
+    @android.annotation.TargetApi(33)
+    private void registerReveal() {
+        android.window.OnBackInvokedDispatcher dispatcher = getOnBackInvokedDispatcher();
+        android.window.OnBackInvokedCallback callback = this::revealSessionUi;
+        dispatcher.registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
+        unregisterReveal = () -> dispatcher.unregisterOnBackInvokedCallback(callback);
+    }
+
+    private void revealSessionUi() {
+        if (!uiHidden) return;
+        clearEdgeDown();
+        uiHidden = false;
+        if (unregisterReveal != null) {
+            unregisterReveal.run();
+            unregisterReveal = null;
+        }
+        syncSessionUi();
+    }
+
+    @Override public void onBackPressed() {
+        if (uiHidden) revealSessionUi();
+        else super.onBackPressed();
     }
 
     /** Tiny transparent EditText that captures soft-keyboard input and
@@ -521,6 +634,7 @@ public class ParsecActivity extends Activity {
     // ===================== IO pump (cursor/rumble/clipboard/stats) =========
 
     private void startIoPump() {
+        updateLink();
         if (ioHandler == null) ioHandler = new android.os.Handler(getMainLooper());
         ioHandler.removeCallbacks(ioPump);
         ioTickCount = 0L;
@@ -620,7 +734,7 @@ public class ParsecActivity extends Activity {
      *  when the settings panel closes. */
     private void syncStatsHud() {
         if (statsView == null) return;
-        statsView.setVisibility(settings.showStats() ? View.VISIBLE : View.GONE);
+        statsView.setVisibility(!uiHidden && settings.showStats() ? View.VISIBLE : View.GONE);
     }
 
     private void updateStatsHud() {
@@ -653,6 +767,7 @@ public class ParsecActivity extends Activity {
         boolean warn = net > 80f || dec > 30f || fellBack;
         statsView.setTextColor(warn ? 0xFFFF8A80 : 0xFFB9F6CA);
         if (net > 120f) sb.append("\n⚠ high latency");
+        sb.append("\n").append(gamepad.status());
         statsView.setText(sb.toString());
     }
 
@@ -772,6 +887,7 @@ public class ParsecActivity extends Activity {
         }
         if (isReconnecting) return;
         isReconnecting = true;
+        stopLink();
         statusView.setText("Reconnecting…");
         statusView.setVisibility(View.VISIBLE);
 
@@ -782,6 +898,8 @@ public class ParsecActivity extends Activity {
         // it on a worker, then hand the freshly-connected Parsec back to the
         // same surface.
         if (surface != null) surface.setParsec(null);
+        gamepad.disconnect();
+        controller.release();
         final Parsec dying = parsec;
         parsec = null;
         heldButtonCount = 0;
@@ -848,47 +966,41 @@ public class ParsecActivity extends Activity {
         }, "ParsecReconnect").start();
     }
 
-    /** Toggle the on-screen virtual gamepad overlay. Floats above the GL
-     *  surface in landscape and emits gamepad messages on the dedicated
-     *  virtual-pad id so it doesn't collide with a connected physical pad. */
     private void toggleVirtualGamepad() {
-        if (virtualGamepad != null) {
-            // Send a final unplug so the host doesn't hold stale state.
-            if (parsec != null) {
-                try { parsec.clientSendGamepadUnplug(VIRTUAL_GAMEPAD_ID); }
-                catch (Throwable ignored) {}
-            }
-            root.removeView(virtualGamepad);
-            virtualGamepad = null;
-            rebuildSessionFab();
+        if (linked) {
+            Toast.makeText(this, "Turn off DualSense passthrough to use the touch pad",
+                    Toast.LENGTH_SHORT).show();
             return;
         }
-        virtualGamepad = new VirtualGamepad(this, new VirtualGamepad.Listener() {
-            @Override public void onButton(int parsecButton, boolean pressed) {
-                if (parsec == null) return;
-                parsec.clientSendGamepadButton(VIRTUAL_GAMEPAD_ID, parsecButton, pressed);
-            }
-            @Override public void onAxis(int parsecAxis, int value) {
-                if (parsec == null) return;
-                parsec.clientSendGamepadAxis(VIRTUAL_GAMEPAD_ID, parsecAxis, value);
-            }
-        });
+        if (virtualGamepad != null) {
+            gamepad.touch.release();
+            root.removeView(virtualGamepad);
+            virtualGamepad = null;
+            buildSessionFab();
+            return;
+        }
+        virtualGamepad = new VirtualGamepad(this, gamepad.touch);
         root.addView(virtualGamepad, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        rebuildSessionFab();
+        buildSessionFab();
+    }
+
+    private boolean forwardController() {
+        return parsec != null && surface != null && settingsOverlay == null
+                && settings != null && settings.physicalController();
     }
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         // Forward physical gamepad button presses straight to Parsec.
-        if (GamepadInputHandler.handleKeyEvent(parsec, event)) return true;
+        if (forwardController() && controller.handleKeyEvent(event)) return true;
         return super.dispatchKeyEvent(event);
     }
 
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent ev) {
         // Forward physical gamepad stick / trigger axis updates.
-        if (GamepadInputHandler.handleMotionEvent(parsec, ev)) return true;
+        if (forwardController() && controller.handleMotionEvent(ev)) return true;
         return super.dispatchGenericMotionEvent(ev);
     }
 
@@ -974,7 +1086,7 @@ public class ParsecActivity extends Activity {
     private void updateKeyboardButton() {
         if (keyboardButton == null) return;
         keyboardButton.setVisibility(
-                settings.showKeyboardButton() && !settings.noOverlay()
+                settings.showKeyboardButton() && controlsVisible()
                         ? View.VISIBLE : View.GONE);
     }
 
@@ -1031,7 +1143,7 @@ public class ParsecActivity extends Activity {
     }
 
     private void onImeInsetChanged(int imeBottomPx) {
-        boolean imeVisible = imeBottomPx > 0;
+        boolean imeVisible = !uiHidden && imeBottomPx > 0;
         int barH = imeAccessoryHeightEstimatePx();
 
         // Accessory bar sits directly above the IME.
@@ -1232,7 +1344,7 @@ public class ParsecActivity extends Activity {
                 cursorView.setLayoutParams(lp);
             }
         }
-        if (fab != null) fab.setVisible(!settings.noOverlay());
+        if (fab != null) fab.setVisible(controlsVisible());
         updateMouseButtonRow();
         updateKeyboardButton();
         // Re-apply orientation in case user changed it from the in-session
@@ -1242,6 +1354,9 @@ public class ParsecActivity extends Activity {
 
     private void openSettings() {
         if (settingsOverlay != null) return;
+        controller.release();
+        gamepad.touch.release();
+        stopLink();
         settingsOverlay = SettingsPanel.build(this, settings, this::closeSettings);
         root.addView(settingsOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -1251,6 +1366,7 @@ public class ParsecActivity extends Activity {
         if (settingsOverlay != null) {
             root.removeView(settingsOverlay);
             settingsOverlay = null;
+            updateLink();
             applySettingsToSurface();
             syncStatsHud(); // user may have toggled Show Performance Stats
         }
@@ -1288,8 +1404,44 @@ public class ParsecActivity extends Activity {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
+    private void clearEdgeDown() {
+        if (edgeDown != null) edgeDown.recycle();
+        edgeDown = null;
+    }
+
+    // In immersive mode the Portal can deliver an entire edge swipe as touch
+    // instead of Back. Delay that first touch so revealing controls cannot click
+    // or drag on the host. Pass taps, vertical strokes and multi-touch through.
+    private boolean revealFromEdge(MotionEvent ev) {
+        int action = ev.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            clearEdgeDown();
+            if (ev.getToolType(0) != MotionEvent.TOOL_TYPE_FINGER) return false;
+            if (Math.min(ev.getX(), root.getWidth() - ev.getX()) > dp(18)) return false;
+            edgeDown = MotionEvent.obtain(ev);
+            return true;
+        }
+        if (edgeDown == null) return false;
+        if (action == MotionEvent.ACTION_CANCEL) {
+            // Android took the gesture and will invoke its own Back callback.
+            clearEdgeDown();
+            return true;
+        }
+        float dx = (ev.getX() - edgeDown.getX()) * (edgeDown.getX() < root.getWidth()/2f ? 1 : -1);
+        float dy = Math.abs(ev.getY() - edgeDown.getY());
+        if (action == MotionEvent.ACTION_UP && dx >= dp(36) && dx > dy) {
+            revealSessionUi();
+            return true;
+        }
+        if (action == MotionEvent.ACTION_MOVE && (dy < dp(10) || dx > dy)) return true;
+        super.dispatchTouchEvent(edgeDown);
+        clearEdgeDown();
+        return false;
+    }
+
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (uiHidden && revealFromEdge(ev)) return true;
         // 4-finger tap recovery: if any single gesture reaches 4 simultaneous
         // pointers, snap the FAB and mouse-button row back to their default
         // positions so the user can recover from accidentally dragging them
@@ -1322,6 +1474,7 @@ public class ParsecActivity extends Activity {
      *  default positions and clears any saved drag location, so a user who
      *  has dragged the mouse row or FAB offscreen can get them back. */
     private void triggerOverlayReset() {
+        revealSessionUi();
         if (fab != null) fab.resetPosition();
         if (mouseButtonRow != null) {
             settings.resetMouseRowPosition();
@@ -1416,10 +1569,15 @@ public class ParsecActivity extends Activity {
 
     @Override
     protected void onPause() {
+        clearEdgeDown();
+        resumed = false;
+        if (playback != null) { playback.close(); playback = null; }
+        stopLink();
         if (surface != null) surface.onPause();
         // Release any held physical-gamepad inputs so the host doesn't see a
         // stuck button while we're backgrounded.
-        GamepadInputHandler.unplug(parsec);
+        gamepad.disconnect();
+        controller.stop();
         // Pause the watchdog while backgrounded; checking a dead session over
         // and over while the OS has the network paused is pointless.
         stopHealthWatchdog();
@@ -1430,6 +1588,9 @@ public class ParsecActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
+        playback = new PortalPlayback(this);
+        controller.start(this);
         if (surface != null) surface.onResume();
         applyImmersive();
         // Resume the watchdog. If we came back from background and the session
@@ -1440,6 +1601,7 @@ public class ParsecActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (unregisterReveal != null) unregisterReveal.run();
         stopHealthWatchdog();
         stopIoPump();
         if (surface != null) surface.shutdown();
