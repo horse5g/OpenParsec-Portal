@@ -1,0 +1,67 @@
+<Window x:Class="ProfileWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Stream profile" Width="534" Height="590" MinWidth="464" MinHeight="508" WindowStartupLocation="CenterOwner" FontSize="14" UseLayoutRounding="True">
+ <DockPanel Margin="20">
+  <StackPanel DockPanel.Dock="Bottom">
+   <TextBlock Name="Notice" TextWrapping="Wrap" FontSize="13" Margin="0,10" AutomationProperties.LiveSetting="Polite"/>
+   <StackPanel Name="Actions" Orientation="Horizontal" HorizontalAlignment="Right">
+    <Button Name="Cancel" Width="94" Content="Cancel"/>
+    <Button Name="Save" MinWidth="112" Margin="10,0,0,0" Content="Save"/>
+   </StackPanel>
+   <StackPanel Name="Testing" Visibility="Collapsed" Orientation="Horizontal" HorizontalAlignment="Center">
+    <Button Name="Revert" Content="Revert now"/>
+    <Button Name="Keep" Margin="10,0,0,0" Content="Confirm display"/>
+   </StackPanel>
+  </StackPanel>
+  <TabControl Name="Pages">
+   <TabItem Header="Display and audio">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+     <StackPanel Margin="12">
+      <TextBlock FontWeight="SemiBold" FontSize="18" Text="Projection"/>
+      <ComboBox Name="Projection" Margin="0,8" AutomationProperties.Name="Projection"/>
+      <CheckBox Name="Hd" Content="Set primary display to 1920 × 1080 at 60 Hz"/>
+      <CheckBox Name="Sdr" Content="Turn off HDR during streaming"/>
+      <TextBlock TextWrapping="Wrap" Opacity=".75" Margin="0,6,0,16" FontSize="13"
+                 Text="New display settings require a short preview. After confirmation the original layout returns until your next stream."/>
+      <TextBlock FontWeight="SemiBold" FontSize="18" Text="Playback device"/>
+      <ComboBox Name="Audio" Margin="0,8" AutomationProperties.Name="Playback device"/>
+      <TextBlock TextWrapping="Wrap" Opacity=".75" FontSize="13"
+                 Text="Switch Windows playback for the stream. Your default output returns on disconnect. Volume is unchanged."/>
+      <Button Name="Refresh" Margin="0,14,0,0" Content="Refresh devices"/>
+     </StackPanel>
+    </ScrollViewer>
+   </TabItem>
+   <TabItem Header="Game library">
+    <DockPanel Margin="12">
+     <StackPanel DockPanel.Dock="Top">
+      <CheckBox Name="Library" FontWeight="SemiBold" Content="Share selected games with my Portal"/>
+      <CheckBox Name="BigPicture" Content="Include Steam Big Picture when Steam is installed"/>
+      <TextBlock Opacity=".75" TextWrapping="Wrap" FontSize="13" Margin="0,6,0,12"
+       Text="Check up to 64 games. Steam artwork loads locally. Choose a portrait cover or a wide backdrop to override it."/>
+      <StackPanel Orientation="Horizontal">
+       <Button Name="Scan" Content="Discover games" Margin="0,0,8,0"/>
+       <Button Name="Add" Content="Add .exe…"/>
+      </StackPanel>
+      <TextBlock Text="Filter by title or launcher" FontSize="13" Opacity=".75" Margin="0,8,0,0"/>
+      <TextBox Name="Filter" Margin="0,4,0,8" AutomationProperties.Name="Filter games" ToolTip="Filter games by title or launcher"/>
+     </StackPanel>
+     <ListBox Name="Titles" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Games">
+      <ListBox.ItemContainerStyle>
+       <Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+       </Style>
+      </ListBox.ItemContainerStyle>
+      <ListBox.ItemTemplate><DataTemplate>
+       <DockPanel>
+       <Button Content="{Binding BackdropButton}" Tag="wide" Margin="6,0,0,0" DockPanel.Dock="Right" Click="PickCover" Padding="8,2" ToolTip="Select a landscape image or return to automatic"/>
+       <Button Content="{Binding CoverButton}" DockPanel.Dock="Right" Click="PickCover" Padding="8,2" ToolTip="Select local artwork or return to automatic"/>
+       <CheckBox IsChecked="{Binding Chosen,Mode=TwoWay}" ToolTip="{Binding Game.Id}">
+        <TextBlock Text="{Binding Game.Label}" TextTrimming="CharacterEllipsis"/>
+       </CheckBox>
+       </DockPanel>
+      </DataTemplate></ListBox.ItemTemplate>
+     </ListBox>
+    </DockPanel>
+   </TabItem>
+  </TabControl>
+ </DockPanel>
+</Window>

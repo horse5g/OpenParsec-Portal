@@ -3,6 +3,22 @@ package com.example.parsecdemo;
 /** Only adaptive triggers cross the return channel. No arbitrary HID writes. */
 final class DualSenseReports {
     static final int INPUT = 64, OUTPUT = 23;
+    static final int ATTACHED=1, DETACHED=2;
+
+    // Only send control frames after a paired helper advertises support
+    // in its zero-ID heartbeat. Earlier helpers still get HID reports only.
+    static int attachment(byte[] status) {
+        if (status.length!=OUTPUT || status[0]!=0 || status[1]!='P' ||
+                status[2]!='A' || status[3]!='D') return 0;
+        return status[4]==ATTACHED || status[4]==DETACHED ? status[4] : 0;
+    }
+    static byte[] control(int state) {
+        if(state!=ATTACHED && state!=DETACHED) throw new IllegalArgumentException();
+        byte[] report=new byte[INPUT];
+        report[1]='P';report[2]='A';report[3]='D';report[4]=(byte)state;
+        return report;
+    }
+
     // A synthetic idle report. No menu keys, motion or touches are forwarded.
     static byte[] neutral() {
         byte[] data=new byte[INPUT];
@@ -14,7 +30,7 @@ final class DualSenseReports {
     }
 
     // One per HID connection. Mask transient device gaps and focus loss
-    // with neutral keep-alives. A genuinely missing pad still disconnects.
+    // with neutral keep-alives while the local device is reopened.
     static final class Input {
         private final byte[] idle=neutral();
         private long lastReport, lastIdle;
@@ -25,7 +41,6 @@ final class DualSenseReports {
         byte[] next(long now, boolean suspended, byte[] data, int count) throws java.io.IOException {
             boolean valid=count==INPUT && data[0]==1;
             if (valid) lastReport=now;
-            if (now-lastReport>=3000) throw new java.io.IOException("Controller reports stopped");
             if (suspended || now-lastReport>=100) {
                 if (holding && now-lastIdle<100) return null;
                 holding=true;
@@ -59,8 +74,12 @@ final class DualSenseReports {
     }
 
     static byte[] triggers(byte[] frame) {
-        if (frame.length != OUTPUT || (frame[0] & ~12) != 0 || frame[0] == 0) return null;
-        byte[] report = new byte[48];
+        return triggers(frame,new byte[48]);
+    }
+
+    static byte[] triggers(byte[] frame,byte[] report) {
+        if (frame.length!=OUTPUT || (frame[0]&~12)!=0 || frame[0]==0) return null;
+        java.util.Arrays.fill(report,(byte)0);
         report[0] = 2;
         report[1] = frame[0];
         if ((frame[0] & 4) != 0) copy(frame, 1, report, 11);

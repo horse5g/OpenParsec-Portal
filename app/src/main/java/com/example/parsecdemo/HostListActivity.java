@@ -14,11 +14,20 @@ import static com.example.parsecdemo.ConsoleUi.Tile.*;
 
 public class HostListActivity extends AppCompatActivity {
     public static final String EXTRA_PEER_ID = "peer_id", EXTRA_HOST_NAME = "host_name";
+    static final String EXTRA_GAME="launch_game";
+    private static final int COMPUTERS=0,GAMES=1,FRIENDS=2;
+    private int section;
+    private TextView gamesTab;
+    private GameLibraryPanel games;
+    private HomeLibrary sync;
+    private HomeLibrary.Shelf shelfData;
+    private boolean foreground,checkedOnline;
+    private String checkedPeer="",libraryNote="";
     private String sessionId;
     private Settings settings;
     private FrameLayout root, settingsOverlay;
     private FlowBackdrop backdrop;
-    private LinearLayout lounge, rail, hero, people, top;
+    private LinearLayout layout, footer, lounge, rail, hero, people, top;
     private HorizontalScrollView shelf;
     private ScrollView social;
     private TextView computers, friends, state, name, detail, action, count;
@@ -68,23 +77,15 @@ public class HostListActivity extends AppCompatActivity {
                 l.getOrientation()==LinearLayout.VERTICAL?d(size):1);
     }
     private void spacer(LinearLayout l) { l.addView(new Space(this),new LinearLayout.LayoutParams(0,0,1)); }
-    private TextView tab(String title,boolean isSocial) {
-        TextView v=new TextView(this) {
-            final android.graphics.Paint paint=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-            @Override protected void onDraw(android.graphics.Canvas canvas) {
-                super.onDraw(canvas);
-                if(socialOpen!=isSocial) return;
-                float x=getWidth()/2f, y=getHeight()-d(4);
-                paint.setColor(BLUE);
-                canvas.drawRoundRect(x-d(15),y-d(1),x+d(15),y+d(1),d(1),d(1),paint);
-            }
-        };
+    private TextView tab(String title,int page) {
+        TextView v=new TextView(this);
+        v.setShadowLayer(d(3),0,d(1),0x99000000);
         v.setText(title);
-        v.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,d(21));
+        v.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,d(19));
         v.setGravity(Gravity.CENTER);
         interactive(v); v.setBackground(states(this,0,10));
-        v.setOnClickListener(b->switchTab(isSocial));
-        top.addView(v,d(isSocial?97:137),d(44));
+        v.setOnClickListener(b->switchTab(page));
+        top.addView(v,d(page==COMPUTERS?128:page==GAMES?89:96),d(44));
         return v;
     }
 
@@ -97,20 +98,26 @@ public class HostListActivity extends AppCompatActivity {
         side=(int)(m.widthPixels*.066f);
         root=scene(this,false);
         backdrop=(FlowBackdrop)root.getChildAt(0);
-        LinearLayout layout=column();
+        layout=column();
         root.addView(layout,F,F);
-        gap(layout,19);
+        gap(layout,11);
         top=row();
-        top.setPadding(side-d(11),0,side,0);
-        computers=tab("Computers",false);
-        gap(top,9); friends=tab("Friends",true);
+        int inset=Math.min(d(50),Math.round(m.widthPixels*.048f));
+        top.setPadding(inset-d(33),0,inset,0);
+        top.addView(new KbmButtonIcon(this,KbmButtonIcon.L1),d(28),d(28));
+        gap(top,5);
+        computers=tab("Computers",COMPUTERS);
+        gap(top,14); gamesTab=tab("Games",GAMES);
+        gap(top,14); friends=tab("Friends",FRIENDS);
+        gap(top,5);
+        top.addView(new KbmButtonIcon(this,KbmButtonIcon.R1),d(28),d(28));
         spacer(top);
         refresh=icon(this,R.drawable.ic_refresh,10,"Refresh",this::reload);
         top.addView(refresh,d(44),d(44)); gap(top,10);
         top.addView(icon(this,R.drawable.ic_settings,10,"Settings",()->openSettings(0)),d(44),d(44));
         gap(top,10);
         top.addView(icon(this,R.drawable.ic_logout,11,"Log out",this::confirmLogout),d(44),d(44));
-        if(m.widthPixels>=d(820)) {
+        if(m.widthPixels>=d(950)) {
             gap(top,14);
             View divider=new View(this);
             divider.setBackgroundColor(0x55ffffff);
@@ -138,8 +145,9 @@ public class HostListActivity extends AppCompatActivity {
         gap(top,22);
         TextClock clock=new TextClock(this);
         clock.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,d(19));
+        clock.setTypeface(Typeface.create("sans-serif-light",0));
         clock.setTextColor(WHITE); clock.setFormat12Hour("h:mm a"); clock.setFormat24Hour("HH:mm");
-        top.addView(clock,W,W);
+        if(m.widthPixels>=d(765))top.addView(clock,W,W);
         layout.addView(top,F,d(46));
         FrameLayout body=new FrameLayout(this);
         layout.addView(body,new LinearLayout.LayoutParams(F,0,1));
@@ -177,25 +185,39 @@ public class HostListActivity extends AppCompatActivity {
         buttons.addView(more,d(50),d(50)); hero.addView(buttons,F,d(54));
         lounge.addView(hero,F,W);
         spacer(lounge);
+        games=new GameLibraryPanel(this,backdrop,unit,Math.round(m.widthPixels*.09f),new GameLibraryPanel.Actions(){
+            public void computers(){switchTab(COMPUTERS);}
+            public void bind(){bindLibrary();}
+            public void start(String key) {
+                ParsecApi.Host h=chosenPc();
+                if(h==null || shelfData==null || !shelfData.peer.equals(h.peerId))return;
+                if(!h.online){wake(h.peerId);return;}
+                if(HomeLibrary.DESKTOP.equals(key)) connectTo(h);
+                else if(HomeLibrary.bound(HostListActivity.this,h.peerId) && settings.physicalController())
+                    connectTo(h,key);
+                else Toast.makeText(HostListActivity.this,"Enable Built-in controller and Companion for this PC.",Toast.LENGTH_LONG).show();
+            }
+        });
+        games.setVisibility(View.GONE);
+        root.addView(games.wall,1,new FrameLayout.LayoutParams(F,F));
+        body.addView(games,F,F);
         social=new ScrollView(this); social.setVisibility(View.GONE);
         social.setVerticalScrollBarEnabled(false);
         people=column(); people.setPadding(side,d(36),side,d(26));
         social.addView(people,F,W); body.addView(social,F,F);
-        LinearLayout footer=row(); footer.setPadding(side,0,side,d(16));
+        footer=row(); footer.setPadding(side,0,side,d(16));
         ImageView logo=icon(this,R.drawable.parsec_logo,0,"OpenParsec",null);
         footer.addView(logo,d(29),d(29)); gap(footer,7);
         footer.addView(label("OpenParsec",16,WHITE),W,W);
         gap(footer,19); count=label("",13,SOFT);
         footer.addView(count,W,W);
         spacer(footer);
-        for(String key:new String[]{"L1","R1"}) {
-            TextView hint=label(key,11,WHITE);
-            hint.setGravity(Gravity.CENTER);
-            hint.setBackground(shape(this,0x14ffffff,4,0x95ccd8f0));
-            footer.addView(hint,d(26),d(17));gap(footer,5);
+        if(m.widthPixels>=d(800)) {
+            footer.addView(controlHint(this,"Refresh",KbmButtonIcon.SQUARE));
+            footer.addView(controlHint(this,"Settings",KbmButtonIcon.TRIANGLE));
         }
-        footer.addView(label(" Switch tabs",13,SOFT),W,W); gap(footer,24);
-        footer.addView(label("✕   Select       ○   Back",14,WHITE),W,W);
+        footer.addView(controlHint(this,"Select",KbmButtonIcon.CROSS));
+        footer.addView(controlHint(this,"Back",KbmButtonIcon.CIRCLE));
         layout.addView(footer,F,d(56));
         setContentView(root);
         styleTabs();
@@ -203,7 +225,7 @@ public class HostListActivity extends AppCompatActivity {
             @Override public void handleOnBackPressed() {
                 if(Sheet.current(HostListActivity.this)!=null) Sheet.current(HostListActivity.this).dismiss();
                 else if(settingsOverlay!=null) closeSettings();
-                else if(socialOpen) switchTab(false);
+                else if(section!=COMPUTERS) switchTab(COMPUTERS);
                 else if(!tiles.isEmpty() && !tiles.get(selected).isFocused()) tiles.get(selected).requestFocusFromTouch();
                 else finish();
             }
@@ -213,29 +235,104 @@ public class HostListActivity extends AppCompatActivity {
     }
 
     private void styleTabs() {
-        computers.invalidate(); friends.invalidate();
-        computers.setTextColor(socialOpen?0x99ffffff:WHITE);
-        friends.setTextColor(socialOpen?WHITE:0x99ffffff);
-        computers.setTypeface(Typeface.create(socialOpen?"sans-serif-light":"sans-serif-medium",0));
-        friends.setTypeface(Typeface.create(socialOpen?"sans-serif-medium":"sans-serif-light",0));
+        TextView[] tabs={computers,gamesTab,friends};
+        for(int i=0;i<tabs.length;i++) {
+            tabs[i].invalidate();
+            tabs[i].setTextColor(section==i?WHITE:0xaaffffff);
+            tabs[i].setTypeface(Typeface.create(section==i?"sans-serif-medium":"sans-serif-light",0));
+        }
     }
-    private void switchTab(boolean toFriends) {
-        socialOpen=toFriends; styleTabs();
-        lounge.setVisibility(toFriends?View.GONE:View.VISIBLE);
-        social.setVisibility(toFriends?View.VISIBLE:View.GONE);
-        if(toFriends) {
+    private void switchTab(int page) {
+        if(page==GAMES && hosts.isEmpty()) {
+            Toast.makeText(this,"Select a computer first.",Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if(page==GAMES && selected>=hosts.size())select(0);
+        int direction=Integer.compare(page,section);
+        section=page;
+        socialOpen=page==FRIENDS;
+        styleTabs();
+        lounge.setVisibility(page==COMPUTERS?View.VISIBLE:View.GONE);
+        social.setVisibility(socialOpen?View.VISIBLE:View.GONE);
+        footer.setVisibility(page==GAMES?View.GONE:View.VISIBLE);
+        games.setVisibility(page==GAMES?View.VISIBLE:View.GONE);
+        games.setActive(page==GAMES);
+        if(socialOpen) {
             backdrop.tone(.88f);
-            if(!loadedFriends) loadFriends();
+            if(!loadedFriends)loadFriends();
             friends.requestFocusFromTouch();
+        } else if(page==GAMES) {
+            backdrop.tone(.34f);
+            refreshLibrary(sync==null && !libraryNote.isEmpty());
+            renderGames(true);
         } else if(!tiles.isEmpty()) {
             tiles.get(selected).requestFocusFromTouch();
             present();
+            computerCount();
         }
-        appear(toFriends?social:lounge);
+        enter(socialOpen?social:page==GAMES?games:lounge,direction);
+    }
+    private void computerCount(){
+        count.setText(hosts.isEmpty()?"":hosts.size()+(hosts.size()==1?" computer":" computers"));
+    }
+    private ParsecApi.Host chosenPc(){return selected<hosts.size()?hosts.get(selected):null;}
+    private void cancelSync() {
+        if(sync!=null)sync.close();
+        sync=null;
+    }
+    private void bindLibrary() {
+        ParsecApi.Host h=chosenPc();
+        if(h==null)return;
+        new Sheet(this).prompt("Link "+title(h)+"?","Confirm that this is the PC running your paired Companion. Games will start on that PC.",null,
+            "Link PC",()->{
+                if(chosenPc()!=h || !DualSenseLink.permitted(this,h.peerId))return;
+                android.content.SharedPreferences.Editor change=DualSenseLink.prefs(this).edit();
+                HomeLibrary.reset(change);
+                change.putString("libraryPeer",h.peerId).apply();
+                refreshLibrary(true);
+                renderGames(true);
+            });
+    }
+    private void refreshLibrary(boolean force) {
+        ParsecApi.Host h=chosenPc();
+        if(h==null || !foreground) return;
+        String id=h.peerId;
+        if(!force && checkedPeer.equals(id) && shelfData!=null && checkedOnline==h.online)return;
+        cancelSync();
+        checkedPeer=id;
+        checkedOnline=h.online;
+        shelfData=HomeLibrary.cached(this,id);
+        libraryNote="";
+        if(!HomeLibrary.bound(this,id)) {
+            libraryNote="Share games from OpenParsec Companion on your PC.";
+            return;
+        }
+        if(!h.online || sessionId==null)return;
+        libraryNote=shelfData.populated()?"":"Checking Companion…";
+        HomeLibrary.Callback update=result->{
+            if(!foreground || !id.equals(checkedPeer) || !HomeLibrary.bound(this,id))return;
+            if(result!=null)shelfData=result;
+            libraryNote=result==null?"Companion unavailable. Open it on this PC and refresh.":
+                    shelfData.populated()?"":"Select games in Companion and enable sharing.";
+            if(section==GAMES)renderGames(settingsOverlay==null && Sheet.current(this)==null && games.railFocused());
+            else if(section==COMPUTERS)present();
+        };
+        sync=new HomeLibrary(this,id,result->{
+            sync=null;
+            if(result==null)update.done(null);
+        },update,games::artReady);
+    }
+    private void renderGames(boolean focus) {
+        ParsecApi.Host h=chosenPc();
+        if(h==null || shelfData==null)return;
+        int n=shelfData.titles.size();
+        count.setText(n+(n==1?" game":" games"));
+        games.show(shelfData,title(h),h.online,libraryNote,focus);
     }
     private void addTile(int type,int index,boolean live,String title) {
         int pos=tiles.size();
         Tile tile=new Tile(this,type,index,live);
+        tile.accent=settings.palette().light;
         tile.setContentDescription(title);
         tile.setOnFocusChangeListener((v,f)->{if(f) select(pos);});
         tile.setOnClickListener(v->{
@@ -250,10 +347,11 @@ public class HostListActivity extends AppCompatActivity {
     private void select(int index) {
         if(index<0 || index>=tiles.size()) return;
         if(index!=selected) {
+            int direction=Integer.compare(index,selected);
             tiles.get(selected).mark(false,true);
             selected=index;
             tiles.get(index).mark(true,true);
-            present(); appear(hero);
+            present(); enter(hero,direction);
         }
         Tile t=tiles.get(index);
         if(t.getLeft()<shelf.getScrollX()+side || t.getRight()>shelf.getScrollX()+shelf.getWidth()-side)
@@ -293,14 +391,26 @@ public class HostListActivity extends AppCompatActivity {
         addTile(LINK,0,false,"DualSense passthrough");
         addTile(GRAPHICS,0,false,"Stream settings");
         tiles.get(selected).mark(true,false);
-        if(!socialOpen) {
+        if(section==GAMES && hosts.isEmpty())switchTab(COMPUTERS);
+        if(section==COMPUTERS) {
             present(); appear(hero);
-            if(settingsOverlay==null) tiles.get(selected).requestFocusFromTouch();
+            if(settingsOverlay==null && Sheet.current(this)==null) {
+                Tile target=tiles.get(selected);
+                target.requestFocusFromTouch();
+                // The old focused row may disappear during layout. Keep focus on the
+                // replacement tile unless the user has already moved elsewhere.
+                target.post(()->{
+                    if(section==COMPUTERS && settingsOverlay==null && Sheet.current(this)==null &&
+                            target.isShown() && target==tiles.get(selected) &&
+                            (getCurrentFocus()==null || getCurrentFocus()==computers))target.requestFocusFromTouch();
+                });
+            }
         }
-        count.setText(hosts.isEmpty()?"":hosts.size()+(hosts.size()==1?" computer":" computers"));
+        if(section==GAMES) {refreshLibrary(false);renderGames(settingsOverlay==null);}
+        else computerCount();
     }
     private void present() {
-        if(tiles.isEmpty()||socialOpen) return;
+        if(tiles.isEmpty()||section!=COMPUTERS) return;
         Tile t=tiles.get(selected);
         backdrop.tone(t.kind==LINK?.15f:t.kind==GRAPHICS?1f:t.kind==PAD?.58f:
                 t.kind==PC && selected%3!=0?.6f:0);
@@ -320,8 +430,12 @@ public class HostListActivity extends AppCompatActivity {
                     (fps>0?fps+" Hz":"Auto refresh rate")+"    ·    "+
                     (settings.decoderCompatibility()?"Software decoding":"Hardware decoding"):
                     "Check that Parsec is running on this computer.");
-                action.setText(ready?"Connect":"Refresh");
-                primary=ready?()->connectTo(h):this::loadHosts;
+                boolean canWake=!h.online && HostExtras.saved(this,h.peerId);
+                if(canWake)detail.setText("Send a wake request over your local network.");
+                refreshLibrary(false);
+                boolean browse=ready && settings.physicalController() && shelfData!=null && shelfData.peer.equals(h.peerId) && shelfData.populated();
+                action.setText(browse?"Browse games":ready?"Connect":canWake?"Wake PC":"Refresh");
+                primary=browse?()->switchTab(GAMES):ready?()->connectTo(h):canWake?()->wake(h.peerId):this::loadHosts;
                 break;
             case PAD:
                 state.setText("Controller"); name.setText("Test controller");
@@ -348,6 +462,24 @@ public class HostListActivity extends AppCompatActivity {
         }
         action.setEnabled(!busy || t.kind!=RETRY); action.setAlpha(action.isEnabled()?1:.5f);
     }
+    private long lastWake=-10000;
+    private void wake(String peer) {
+        long now=SystemClock.elapsedRealtime();
+        if(now-lastWake<5000)return;
+        lastWake=now;
+        Context app=getApplicationContext();
+        new Thread(()->{
+            boolean sent=HostExtras.wake(app,peer);
+            runOnUiThread(()->{
+                if(isDestroyed() || isFinishing())return;
+                Toast.makeText(this,sent?"Wake request sent. Checking again shortly…":
+                        "Check that the Portal is on your PC’s local network.",Toast.LENGTH_SHORT).show();
+                if(sent)root.postDelayed(()->{
+                    if(!isDestroyed() && !isFinishing() && hasWindowFocus() && !socialOpen)loadHosts();
+                },8000);
+            });
+        },"PortalWake").start();
+    }
     private void hostDetails() {
         if(selected>=hosts.size()) return;
         ParsecApi.Host h=hosts.get(selected);
@@ -361,6 +493,12 @@ public class HostListActivity extends AppCompatActivity {
         if(!h.userName.isEmpty()) {body.addView(label("Owner   "+h.userName,16,SOFT));gap(body,7);}
         if(!refreshed.isEmpty()) {body.addView(label("Last checked   "+refreshed,15,SOFT));gap(body,7);}
         gap(body,15);
+        if(HostExtras.saved(this,h.peerId)) {
+            TextView remove=pill(this,"Forget wake address",()->{
+                HostExtras.forget(DualSenseLink.prefs(this));dialog.dismiss();present();
+            });
+            body.addView(remove,F,d(46));gap(body,8);
+        }
         TextView edit=pill(this,"Stream settings",()->{dialog.dismiss();openSettings(2);});
         body.addView(edit,F,d(46));
         gap(body,8);
@@ -370,7 +508,14 @@ public class HostListActivity extends AppCompatActivity {
         body.addView(close,F,d(46));
         dialog.show(body,d(410),edit);
     }
-    private void reload() { if(socialOpen) loadFriends(); else loadHosts(); }
+    private void reload() {
+        if(socialOpen)loadFriends();
+        else {
+            refreshLibrary(true);
+            if(section==GAMES)renderGames(true);
+            loadHosts();
+        }
+    }
     private void loadHosts() {
         if(busy || sessionId==null) return;
         busy=true; error=null;
@@ -387,6 +532,8 @@ public class HostListActivity extends AppCompatActivity {
                 if(isDestroyed() || isFinishing()) return;
                 busy=false;
                 if(looksLikeAuthFailure(failure)) {
+                    clearLibrary();
+                    HostExtras.forget(DualSenseLink.prefs(HostListActivity.this));
                     settings.clearSession();
                     startActivity(new Intent(HostListActivity.this,LoginActivity.class)
                         .setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -452,7 +599,25 @@ public class HostListActivity extends AppCompatActivity {
         if(battery!=null) unregisterReceiver(power);
         super.onStop();
     }
-    @Override protected void onResume() { super.onResume(); present(); }
+    @Override protected void onResume() {
+        super.onResume();
+        foreground=true;
+        refreshTheme();
+        checkedPeer="";
+        refreshLibrary(true);
+        if(section==GAMES)renderGames(settingsOverlay==null);
+        else present();
+    }
+    @Override protected void onPause() {
+        foreground=false;
+        cancelSync();
+        super.onPause();
+    }
+    @Override protected void onDestroy() {
+        cancelSync();
+        if(games!=null)games.release();
+        super.onDestroy();
+    }
     @Override public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
         if(focus) immersive(this);
@@ -473,14 +638,27 @@ public class HostListActivity extends AppCompatActivity {
             return true;
         }
         if(settingsOverlay==null) {
-            if(k==KeyEvent.KEYCODE_BUTTON_L1 || k==KeyEvent.KEYCODE_BUTTON_R1) {
-                if(down && e.getRepeatCount()==0) switchTab(k==KeyEvent.KEYCODE_BUTTON_R1);
+            if(k==KeyEvent.KEYCODE_BUTTON_X || k==KeyEvent.KEYCODE_BUTTON_Y) {
+                if(down && e.getRepeatCount()==0) {
+                    if(k==KeyEvent.KEYCODE_BUTTON_Y)openSettings(0);
+                    else if(!busy)reload();
+                }
                 return true;
             }
-            if(!socialOpen && !tiles.isEmpty() && down) {
+            if(k==KeyEvent.KEYCODE_BUTTON_L1 || k==KeyEvent.KEYCODE_BUTTON_R1) {
+                if(down && e.getRepeatCount()==0) switchTab(Math.max(0,Math.min(2,section+(k==KeyEvent.KEYCODE_BUTTON_R1?1:-1))));
+                return true;
+            }
+            if(section==GAMES && down && games.key(k,getCurrentFocus(),gamesTab))return true;
+            if(section==COMPUTERS && !tiles.isEmpty() && down) {
                 View f=getCurrentFocus();
                 if(f==null) {tiles.get(selected).requestFocusFromTouch();return true;}
                 if(f instanceof Tile) {
+                    if(k==KeyEvent.KEYCODE_DPAD_LEFT || k==KeyEvent.KEYCODE_DPAD_RIGHT){
+                        int next=selected+(k==KeyEvent.KEYCODE_DPAD_LEFT?-1:1);
+                        if(next>=0 && next<tiles.size())tiles.get(next).requestFocusFromTouch();
+                        return true;
+                    }
                     if(k==KeyEvent.KEYCODE_DPAD_DOWN) {action.requestFocusFromTouch();return true;}
                     if(k==KeyEvent.KEYCODE_DPAD_UP) {computers.requestFocusFromTouch();return true;}
                 } else if((f==action || f==more) && k==KeyEvent.KEYCODE_DPAD_UP
@@ -491,26 +669,39 @@ public class HostListActivity extends AppCompatActivity {
         }
         return super.dispatchKeyEvent(e);
     }
+    void refreshTheme() {
+        backdrop.refresh();
+        for(Tile t:tiles){t.accent=settings.palette().light;t.invalidate();}
+        games.refreshTheme();
+    }
     private void openSettings(int section) {
         if(settingsOverlay!=null) return;
         beforeSettings=getCurrentFocus();
         settingsOverlay=SettingsPanel.build(this,settings,this::closeSettings,section);
-        root.getChildAt(1).setVisibility(View.INVISIBLE);
+        layout.setVisibility(View.INVISIBLE);
+        games.hideBackground();backdrop.setVisibility(View.VISIBLE);
         root.addView(settingsOverlay,F,F);
     }
     private void closeSettings() {
         if(settingsOverlay==null)return;
         root.removeView(settingsOverlay);settingsOverlay=null;
-        root.getChildAt(1).setVisibility(View.VISIBLE);present();
+        layout.setVisibility(View.VISIBLE);present();
+        refreshTheme();
+        games.restoreBackground();
+        appear(layout);
         if(beforeSettings!=null && beforeSettings.isShown()) beforeSettings.requestFocusFromTouch();
+        else if(section==GAMES) games.focusSelection();
         else if(!socialOpen && !tiles.isEmpty()) tiles.get(selected).requestFocusFromTouch();
     }
-    private void connectTo(ParsecApi.Host h) {
+    private void connectTo(ParsecApi.Host h) {connectTo(h,null);}
+    private void connectTo(ParsecApi.Host h,String key) {
+        cancelSync();
         promote(h);
         Intent i = new Intent(this, ParsecActivity.class);
         i.putExtra(LoginActivity.EXTRA_SESSION_ID, sessionId);
         i.putExtra(EXTRA_PEER_ID, h.peerId);
         i.putExtra(EXTRA_HOST_NAME, h.name);
+        if(key!=null)i.putExtra(EXTRA_GAME,key);
         startActivity(i);
     }
 
@@ -518,8 +709,16 @@ public class HostListActivity extends AppCompatActivity {
         new Sheet(this).prompt("Log out?","This ends your Parsec session on this device.",null,"Log out",this::doLogout);
     }
 
+    private void clearLibrary() {
+        cancelSync();
+        android.content.SharedPreferences.Editor edit=DualSenseLink.prefs(this).edit();
+        HomeLibrary.reset(edit);
+        edit.apply();
+    }
     private void doLogout() {
         // Clear the persisted session so the next launch lands on LoginActivity.
+        HostExtras.forget(DualSenseLink.prefs(this));
+        clearLibrary();
         settings.clearSession();
         final Context app = getApplicationContext();
         final String endedSession = sessionId;

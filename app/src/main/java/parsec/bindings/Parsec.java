@@ -3,6 +3,7 @@ package parsec.bindings;
 public class Parsec {
     static {
         System.loadLibrary("parsec-bindings");
+        cacheFields();
     }
 
     // ParsecStatus
@@ -13,6 +14,7 @@ public class Parsec {
     public int MOUSE_MIDDLE = 2;
     public int MOUSE_R = 3;
 
+    private static native void cacheFields();
     private long parsec; // Parsec *
     private long aaudio; // struct aaudio *
 
@@ -28,10 +30,23 @@ public class Parsec {
                                     int decoderSoftware,
                                     int resolutionX, int resolutionY, int refreshRate);
     public native void clientPollAudio();
+    public native void clientAudioDelay(int millis);
     public native void clientDestroy();
     public native void clientSetDimensions(int x, int y);
-    /** False if the SDK just redrew the previous frame. */
-    public native boolean clientGLRenderFrame();
+    private native int clientGLRenderStatus();
+    private volatile long renderProgress, renderErrors;
+
+    /** Only the render thread writes this counter. A repeated frame (SDK
+     *  warning) still means the renderer responded normally. */
+    public boolean clientGLRenderFrame() {
+        int status = clientGLRenderStatus();
+        if (status >= 0) renderProgress++;
+        else renderErrors++;
+        return status == 0;
+    }
+
+    public long renderErrors() { return renderErrors; }
+    public long renderProgress() { return renderProgress; }
     public native void clientGLDestroy();
     public native int clientSendMouseMotion(boolean relative, int x, int y);
     public native int clientSendMouseButton(int button, boolean pressed);
@@ -40,14 +55,8 @@ public class Parsec {
     public native int clientSendGamepadButton(int gamepadID, int button, boolean pressed);
     public native int clientSendGamepadAxis(int gamepadID, int axis, int value);
     public native int clientSendGamepadUnplug(int gamepadID);
-    /** True if the SDK is currently reporting a network failure on the client
-     *  side (no host frames, transport down). Used by the activity-level
-     *  health watchdog to trigger an auto-reconnect. */
-    public native boolean clientHasNetworkFailure();
-    /** Returns a packed snapshot of decode + network latency (both * 1000).
-     *  When neither value changes for 15s straight, the activity treats it
-     *  as a freeze and reconnects even though networkFailure is still false. */
-    public native long clientGetFreezeSignal();
+    /** SDK status, with a live transport failure reported as NETWORK_ERR_INTERRUPTED. */
+    public native int clientConnectionStatus();
 
     // ---- Stats overlay metrics ----
     public native float clientGetDecodeLatency();   // ms
@@ -55,13 +64,16 @@ public class Parsec {
     public native float clientGetEncodeLatency();   // ms
     public native boolean clientDecoderFellBack();  // true if SW-decode fallback occurred
 
-    // ---- Client event pump (call once per render frame) ----
+    // ---- Client event pump (one session reader) ----
     /** Drain pending client events (cursor mode, rumble, host user-data). */
     public native void clientPollEvents();
     /** True when the host has requested relative (pointer-lock / FPS) mouse mode. */
     public native boolean clientGetCursorRelative();
     /** Packed (motorBig<<8 | motorSmall) if a new rumble is pending, else -1. */
     public native int clientPollRumble();
+    public native boolean clientRumblePending();
+    public native boolean clientMetrics(float[] metrics);
+    public native boolean clientAudioStats(long[] stats);
     /** Latest host user-data (clipboard) text, or null. Clears on read. */
     public native String clientPollClipboard();
     /** Send a user-defined message to the host (used for clipboard, id=1). */

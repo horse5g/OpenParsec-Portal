@@ -8,71 +8,108 @@ import android.os.SystemClock;
 import android.view.View;
 import java.util.Random;
 
-/** Gradient, iridescent folds and drifting motes. All drawing stays behind the menus. */
+/** Two slowly moving folds of light. No texture assets or animation thread. */
 final class FlowBackdrop extends View {
-    private final Paint fill = new Paint(Paint.DITHER_FLAG);
-    private final Paint dust = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final float[] seeds = new float[185*4];
+    private final Paint fill=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.DITHER_FLAG);
+    private final Paint dust=new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path sweep=new Path();
+    private final float[] seeds=new float[136*4];
+    private final Settings settings;
     private Motion motion;
-    private float hue, goal;
-    private boolean visible;
-    private final long start=SystemClock.uptimeMillis();
-    private long last;
+    private MenuTheme palette;
+    private int deep,light,fromDeep,fromLight;
+    private long changed,last;
+    private float tone,goal,time;
+    private boolean visible,moving;
+    private Shader sky,edge;
 
     FlowBackdrop(Context c) {
         super(c);
+        settings=new Settings(c);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         Random r=new Random(812);
-        for(int i=0;i<seeds.length;i++) seeds[i]=r.nextFloat();
-        if (Build.VERSION.SDK_INT>=33) {
-            try { motion=new Motion(); }
-            catch(IllegalArgumentException e) { android.util.Log.w("OpenParsecUI","Gradient fallback",e); }
+        for(int i=0;i<seeds.length;i++)seeds[i]=r.nextFloat();
+        if(Build.VERSION.SDK_INT>=33) {
+            try {motion=new Motion();}
+            catch(IllegalArgumentException e){android.util.Log.w("OpenParsecUI","Using canvas backdrop",e);}
         }
+        refresh();
     }
-    void tone(float value) {
-        goal=value;
-        if (!ValueAnimator.areAnimatorsEnabled()) hue=goal;
+    void refresh() {
+        moving=settings.menuMotion();
+        MenuTheme next=settings.palette();
+        if(next!=palette) {
+            fromDeep=palette==null?next.deep:deep;
+            fromLight=palette==null?next.light:light;
+            changed=palette==null?0:SystemClock.uptimeMillis();
+            palette=next;
+        }
         invalidate();
     }
+    void tone(float value){goal=value;invalidate();}
     @Override public void onVisibilityAggregated(boolean v) {
         super.onVisibilityAggregated(v);
         visible=v;
-        if(v) invalidate();
+        if(v){last=0;refresh();}
     }
-    private void fallback() {
-        fill.setShader(new LinearGradient(0,getHeight(),getWidth(),0,
-            new int[]{0xff050810,0xff102441,0xff274870,0xff101826},null,Shader.TileMode.CLAMP));
+    @Override protected void onSizeChanged(int w,int h,int ow,int oh){sky=null;}
+
+    private void canvasFold(Canvas c,float w,float h,float t,boolean recolor) {
+        if(sky==null || recolor) {
+            sky=new RadialGradient(w*.87f,h*.37f,w*.76f,
+                new int[]{androidx.core.graphics.ColorUtils.blendARGB(0xff070d18,deep,.77f),androidx.core.graphics.ColorUtils.blendARGB(0xff070d18,deep,.20f),0xff050811},
+                new float[]{0,.51f,1},Shader.TileMode.CLAMP);
+            edge=new LinearGradient(w*.2f,0,w,0,light&0xffffff,light,Shader.TileMode.CLAMP);
+        }
+        fill.setStyle(Paint.Style.FILL);fill.setShader(sky);fill.setAlpha(255);
+        c.drawRect(0,0,w,h,fill);
+        fill.setStyle(Paint.Style.STROKE);fill.setShader(edge);
+        for(int i=0;i<19;i++){
+            float f=i/18f;
+            sweep.rewind();
+            sweep.moveTo(0,h*.94f);
+            sweep.cubicTo(w*.56f,h*(.61f+.17f*f),w*.66f,h*(.85f-.62f*f+.08f*(float)Math.sin(t*.23f)),w*1.1f,h*(.07f+.32f*f));
+            fill.setStrokeWidth(i==0?h*.006f:h*.0017f);
+            fill.setAlpha(i==0?180:48);
+            c.drawPath(sweep,fill);
+        }
+        fill.setStyle(Paint.Style.FILL);fill.setAlpha(255);
     }
-    @Override protected void onSizeChanged(int w,int h,int ow,int oh) { fallback(); }
+
     @Override protected void onDraw(Canvas c) {
         float w=getWidth(),h=getHeight();
         long now=SystemClock.uptimeMillis();
-        boolean animate=ValueAnimator.areAnimatorsEnabled();
-        float t=animate ? (now-start)*.001f : 0;
-        hue+=(goal-hue)*Math.min(1,(now-last)*.006f);
+        boolean animate=moving && ValueAnimator.areAnimatorsEnabled();
+        float dt=last==0?0:Math.min(.08f,(now-last)*.001f);
         last=now;
-        if (motion!=null && c.isHardwareAccelerated()) {
-            motion.draw(fill,w,h,t,hue);
-        } else if (Build.VERSION.SDK_INT>=33 && motion!=null) fallback();
-        c.drawRect(0,0,w,h,fill);
-        float scale=h/700f;
+        if(animate)time+=dt;
+        tone+=animate?(goal-tone)*Math.min(1,dt*5):goal-tone;
+        float q=animate?Math.min(1,(now-changed)/340f):1;
+        q=q*q*(3-2*q);
+        int old=deep,oldLight=light;
+        deep=androidx.core.graphics.ColorUtils.blendARGB(fromDeep,palette.deep,q);
+        light=androidx.core.graphics.ColorUtils.blendARGB(fromLight,palette.light,q);
+        if(Build.VERSION.SDK_INT>=33 && motion!=null && c.isHardwareAccelerated()){
+            motion.draw(fill,w,h,time,tone,deep,light);
+            c.drawRect(0,0,w,h,fill);
+        } else canvasFold(c,w,h,time,old!=deep || oldLight!=light);
+
+        float scale=h/590f;
         for(int i=0;i<seeds.length;i+=4) {
             float d=seeds[i+2],phase=seeds[i+3]*6.283f;
-            float x=(seeds[i]+.013f*(float)Math.cos(phase+t*.25f))*w;
-            float y=(1-(seeds[i+1]+t*(.003f+.009f*d))%1)*h;
-            float a=(.6f+.4f*(float)Math.sin(phase+t*.85f))*Math.min(1,Math.min(y,h-y)*9/h);
-            float size=scale*(.4f+d*d*d*1.75f);
-            dust.setColor(i%12==0?0xffffdc99:0xffe9f6ff);
-            if(d>.82f) {
-                dust.setAlpha((int)(a*12));
-                c.drawCircle(x,y,size*3.8f,dust);
-                dust.setAlpha((int)(a*24));
-                c.drawCircle(x,y,size*2,dust);
+            float u=(seeds[i]+time*(.003f+.008f*d))%1;
+            float v=seeds[i+1]+.023f*(float)Math.sin(phase+time*.38f);
+            if(i%3==0)v=.82f-.59f*u+.11f*(float)Math.sin(5.4f*u-1.9f+time*.14f)+.30f*(v-.5f);
+            float a=(.61f+.39f*(float)Math.sin(phase+time*.85f))*Math.min(1,Math.min(u,1-u)*9);
+            float size=scale*(.36f+d*d*d*1.41f);
+            dust.setColor(i%12==0?0xffffdeb0:i%8==0?light:0xfff6fbff);
+            if(d>.80f) {
+                dust.setAlpha((int)(a*11));c.drawCircle(u*w,v*h,size*4,dust);
+                dust.setAlpha((int)(a*25));c.drawCircle(u*w,v*h,size*2,dust);
             }
-            dust.setAlpha((int)(a*(70+154*d)));
-            c.drawCircle(x,y,size,dust);
+            dust.setAlpha((int)(a*(62+159*d)));c.drawCircle(u*w,v*h,size,dust);
         }
-        if(visible && animate) postInvalidateDelayed(38);
+        if(visible && animate)postInvalidateDelayed(q<1 || Math.abs(tone-goal)>.005f?16:32);
     }
 
     @androidx.annotation.RequiresApi(33)
@@ -81,45 +118,50 @@ final class FlowBackdrop extends View {
             uniform float2 extent;
             uniform float time;
             uniform float tone;
-            float glow(float value, float width) {
-                float n=value/width;
-                return 1.0/(1.0+n*n);
+            layout(color) uniform half4 ink;
+            layout(color) uniform half4 pearl;
+            float glow(float d,float width) {
+                float n=d/width;
+                return 1./(1.+n*n);
             }
             half4 main(float2 pt) {
                 float2 uv=pt/extent;
-                float x=uv.x, y=uv.y;
-                float t=time*.16;
-                float u=x+.034*sin(t*.7);
-                float arc=.73-.48*u+.102*sin(u*5.8-1.25+.42*sin(t));
-                float v=y-arc;
-                float s=.12+.115*sin(4.6*u-.73+.46*cos(t*.74));
-                float b=v-.04-.20*cos(5.*u+.85+.45*sin(t*.6));
-                float a=v-.34*sin(3.9*u+1.04+.32*sin(t));
-                float3 tint=mix(float3(.09,.39,1.),float3(.55,.20,1.),tone);
-                float3 light=mix(float3(.59,.87,1.),float3(.85,.73,1.),tone);
-                float3 col=float3(.018,.029,.062);
-                col+=float3(.056,.091,.16)*glow(y-.21,.36);
-                col+=tint*(.28*glow(v,.39)+.20*glow(b,.20));
-                col+=tint*glow(v,s+.06)*(.36+.64*smoothstep(-.005,s+.02,-v))*.72;
-                col+=light*(.13*glow(v,.021)+.56*glow(v,.0023)+.14*glow(b,.045));
-                col+=tint*.21*glow(b-.024,.055)*smoothstep(.0,.018,b);
-                col+=light*(.40*glow(b,.0012)+.24*glow(a,.0015)+.18*glow(a,.039));
-                float thread=(v+.004)/(s+.08);
-                col+=light*glow(thread,.46)*(.038+.038*sin(134.*thread+t*.7));
-                col+=float3(.5,.74,1.)*.4*glow(v,.17)*glow(x-.79,.12);
-                col*=.085+.915*smoothstep(.14,.88,x);
-                col*=.34+.66*smoothstep(.04,.35,y);
-                col+=float3(.038,.068,.122)*glow(y-.22,.42);
-                col*=1.-.80*smoothstep(.56,1.06,y);
+                float x=uv.x,y=uv.y,t=time*.16;
+                float3 silk=ink.rgb;
+                float3 rim=pearl.rgb;
+                float3 white=mix(rim,float3(1.),.69);
+                float u=x+.035*sin(.76*t)+tone*.067;
+                float arc=.87-.61*u+.108*sin(5.8*u-1.9+.48*sin(t));
+                float a=y-arc;
+                float b=a+.21*cos(4.7*u+.6+.54*sin(t*.7))-.026;
+                float c=a-.30*cos(3.6*u+.52+.34*cos(t*.8));
+                float width=.19+.118*sin(5.*u-.12+.47*cos(t*.74));
+                float thread=a/width;
+                float hot=glow(x-.76-.10*cos(t),.115);
+                float3 col=float3(.016,.023,.047);
+                col+=silk*(.12*glow(y-.25,.38)+.22*glow(a,.52));
+                col+=rim*.095*glow(c,.31);
+                col+=silk*glow(thread,.74)*(.20+.54*smoothstep(-.015,.78,-thread));
+                col+=rim*glow(thread,.52)*(.045+.029*sin(103.*thread+t));
+                col+=silk*glow(b,.14)*(.12+.30*smoothstep(-.002,.023,b));
+                col+=rim*(.22*glow(a,.024)+.12*glow(b,.052)+.13*glow(c,.055));
+                col+=white*(.69*glow(a,.0022)+.50*glow(b,.0015)+.23*glow(c,.0013));
+                col+=rim*hot*(.35*glow(a,.12)+.27*glow(b,.08));
+                col*=.16+.84*smoothstep(.12,.78,x);
+                col*=.42+.58*smoothstep(.03,.34,y);
+                col+=rim*.056*glow(y-.18,.45);
+                col*=1.-.78*smoothstep(.59,1.05,y);
                 float noise=fract(52.982*fract(dot(pt,float2(.06711056,.00583715))));
-                col+=(noise-.5)*.009;
+                col+=(noise-.5)*.011;
                 return half4(half3(clamp(col,0.,1.)),1.);
             }
             """);
-        void draw(Paint p,float w,float h,float t,float hue) {
+        void draw(Paint p,float w,float h,float t,float hue,int deep,int light) {
             shader.setFloatUniform("extent",w,h);
             shader.setFloatUniform("time",t);
             shader.setFloatUniform("tone",hue);
+            shader.setColorUniform("ink",deep);
+            shader.setColorUniform("pearl",light);
             p.setShader(shader);
         }
     }

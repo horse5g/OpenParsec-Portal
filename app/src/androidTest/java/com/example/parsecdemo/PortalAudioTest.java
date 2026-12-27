@@ -7,6 +7,10 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class PortalAudioTest {
+    @Test public void sessionAudioDelay() {
+        assertTrue(PortalPlayback.delayProbe());
+    }
+
     @Test public void directHeadphonesAndGain() {
         AudioManager am = InstrumentationRegistry.getInstrumentation().getTargetContext().getSystemService(AudioManager.class);
         int port=PortalPlayback.preferred(am);

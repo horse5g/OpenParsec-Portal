@@ -10,6 +10,58 @@ static class UsbCheck
         if (!ok) throw new IOException("USB self-test failed: " + step);
     }
 
+    public static void VerifyLifetime(VirtualPad pad) {
+        pad.BeginSession();
+        pad.LinkLost(10);
+        pad.Expire(30009);
+        Require(pad.Status[4]==1,"brief gap must not unplug");
+        pad.BeginSession();
+        pad.Expire(40000);
+        Require(pad.Status[4]==1,"reconnected session cancels expiry");
+        pad.LinkLost(41000);
+        pad.Expire(71000);
+        Require(pad.Status[4]==2,"abandoned session expires");
+        pad.BeginSession();
+        Require(pad.Status[4]==1,"new session attaches");
+        byte[] control=new byte[64];
+        "PAD"u8.CopyTo(control.AsSpan(1));
+        control[4]=2;
+        pad.Control(control);
+        pad.LinkLost(72000);
+        pad.BeginSession();
+        Require(pad.Status[4]==2,"manual detach survives reconnect");
+        control[4]=1;
+        pad.Control(control);
+        Require(pad.Status[4]==1,"explicit reattach");
+    }
+
+    public static async Task VerifyAttachment(VirtualPad pad) {
+        using var timer=new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        byte[] control=new byte[64];
+        "PAD"u8.CopyTo(control.AsSpan(1));
+        Require(!pad.Control(new byte[64]),"ignore non-control traffic");
+        bool delayed=false;
+        foreach (byte state in new byte[]{2,1,2,1}) {
+            if (state==1 && !delayed) {
+                await Task.Delay(5500,timer.Token);
+                delayed=true;
+            }
+            control[4]=state;
+            Require(pad.Control(control),"manual control");
+            Require(pad.Status.Length==23 && pad.Status[4]==state,"status");
+            var ack=await pad.Feedback.Reader.ReadAsync(timer.Token);
+            Require(ack.SequenceEqual(pad.Status),"control response");
+            using var list=new TcpClient();
+            await list.ConnectAsync(IPAddress.Loopback,3241,timer.Token);
+            var s=list.GetStream();
+            await s.WriteAsync(Convert.FromHexString("0111800500000000"),timer.Token);
+            byte[] header=new byte[12];
+            await s.ReadExactlyAsync(header,timer.Token);
+            Require(ReadUInt32BigEndian(header.AsSpan(8))==(state==1?1u:0u),"manual USB device count");
+        }
+        await Verify(pad);
+    }
+
     public static async Task Verify(VirtualPad pad) {
         using var timer = new CancellationTokenSource(TimeSpan.FromSeconds(6));
         var token = timer.Token;

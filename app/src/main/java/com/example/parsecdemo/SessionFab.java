@@ -285,7 +285,16 @@ public final class SessionFab {
         android.widget.ScrollView menuContainer = new android.widget.ScrollView(activity);
         menuContainer.setBackground(ConsoleUi.panel(activity));
         menuContainer.setClipToOutline(true);
-        menuContainer.addView(list, new FrameLayout.LayoutParams(
+        LinearLayout group=new LinearLayout(activity);
+        group.setOrientation(LinearLayout.VERTICAL);
+        group.addView(list);
+        LinearLayout hints=new LinearLayout(activity);
+        hints.setGravity(Gravity.CENTER);
+        hints.setPadding(dp(12),0,0,dp(8));
+        hints.addView(ConsoleUi.controlHint(activity,"Select",KbmButtonIcon.CROSS));
+        hints.addView(ConsoleUi.controlHint(activity,"Close",KbmButtonIcon.CIRCLE));
+        group.addView(hints,ViewGroup.LayoutParams.MATCH_PARENT,dp(37));
+        menuContainer.addView(group, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         // Catch outside taps before the stream or virtual pad sees them.
         scrim = new View(activity);

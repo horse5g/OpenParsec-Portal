@@ -31,7 +31,7 @@ public class PortalGamepadTest implements GamepadBridge.Output {
 
     public void unplug(int id) { fail("Unexpected unplug"); }
 
-    private int sony() {
+    static int sony() {
         for (int id : InputDevice.getDeviceIds()) {
             InputDevice d = InputDevice.getDevice(id);
             if (GamepadInputHandler.isPad(d) && d.getVendorId() == 0x054c && d.getProductId() == 0x0ce6)
@@ -56,6 +56,43 @@ public class PortalGamepadTest implements GamepadBridge.Output {
         input.onInputDeviceRemoved(id);
         assertFalse(buttons[GAMEPAD_BUTTON_DPAD_RIGHT]);
         assertFalse(input.handleKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT)));
+    }
+
+    @Test public void mappedControllerWithUsbSuspended() {
+        int id=sony();
+        java.util.List<String> events=new java.util.ArrayList<>();
+        int[] bindings=KbmMapper.DEFAULTS.clone();
+        bindings[GAMEPAD_BUTTON_A]=19; // P
+        KbmMapper mapper=new KbmMapper(bindings,new KbmMapper.Output() {
+            public void key(int code,boolean on){events.add("key "+code+" "+on);}
+            public void click(int code,boolean on){events.add("click "+code+" "+on);}
+            public void move(int x,int y){events.add("move "+Integer.signum(x));}
+            public void scroll(int step){fail("unexpected scroll");}
+            public void requestTick(){}
+        });
+        bridge.passthrough(true);
+        bridge.keyboard(mapper);
+        KeyEvent cross=new KeyEvent(1,1,KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_BUTTON_A,
+                0,0,id,0,0,InputDevice.SOURCE_KEYBOARD);
+        assertTrue(input.handleKeyEvent(cross));
+        MotionEvent.PointerProperties p=new MotionEvent.PointerProperties();
+        MotionEvent.PointerCoords coords=new MotionEvent.PointerCoords();
+        coords.y=-1;
+        coords.setAxisValue(MotionEvent.AXIS_Z,1);
+        coords.setAxisValue(MotionEvent.AXIS_RTRIGGER,1);
+        MotionEvent e=MotionEvent.obtain(1,1,MotionEvent.ACTION_MOVE,1,
+                new MotionEvent.PointerProperties[]{p},new MotionEvent.PointerCoords[]{coords},
+                0,0,1,1,id,0,InputDevice.SOURCE_JOYSTICK,0);
+        try {
+            assertTrue(input.handleMotionEvent(e));
+            mapper.tick(1000000000L);
+            input.onInputDeviceRemoved(id);
+            mapper.tick(1016666667L);
+            assertEquals(java.util.Arrays.asList("key 19 true","key 26 true","click 1 true",
+                    "move 1","key 19 false","click 1 false","key 26 false"),events);
+            assertArrayEquals(new int[6],axes);
+            assertArrayEquals(new boolean[15],buttons);
+        } finally {e.recycle();}
     }
 
     @Test public void sticksHatTriggersAndDisconnect() {

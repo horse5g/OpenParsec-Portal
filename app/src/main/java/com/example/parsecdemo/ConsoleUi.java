@@ -34,6 +34,15 @@ final class ConsoleUi {
         if(line!=0) g.setStroke(dp(c,1.4f),line);
         return g;
     }
+    static LinearLayout controlHint(Context c,String label,int... controls) {
+        LinearLayout group=new LinearLayout(c);
+        group.setGravity(Gravity.CENTER_VERTICAL);
+        for(int code:controls)group.addView(new KbmButtonIcon(c,code),dp(c,24),dp(c,24));
+        TextView caption=text(c,label,13,SOFT);
+        caption.setPadding(dp(c,5),0,dp(c,14),0);
+        group.addView(caption,W,W);
+        return group;
+    }
     static void leading(TextView label,int res,int size,int color,int gap) {
         Context c=label.getContext();
         Drawable glyph=c.getDrawable(res).mutate();
@@ -105,10 +114,20 @@ final class ConsoleUi {
         }
         return v;
     }
+    private static final android.view.animation.Interpolator EASE=
+            new android.view.animation.PathInterpolator(.18f,.78f,.24f,1);
+    static void enter(View v,int direction) {
+        v.animate().cancel();
+        boolean motion=android.animation.ValueAnimator.areAnimatorsEnabled();
+        v.setTranslationY(0);
+        v.setTranslationX(motion?direction*dp(v.getContext(),23):0);
+        v.setAlpha(motion?.36f:1f);
+        if(motion)v.animate().alpha(1).translationX(0).setDuration(280).setInterpolator(EASE).start();
+    }
     static void appear(View v) {
         v.animate().cancel();
-        v.setAlpha(.05f); v.setTranslationY(dp(v.getContext(),10));
-        v.animate().alpha(1).translationY(0).setDuration(230).setInterpolator(new DecelerateInterpolator()).start();
+        v.setTranslationX(0); v.setAlpha(.24f); v.setTranslationY(dp(v.getContext(),8));
+        v.animate().alpha(1).translationY(0).setDuration(250).setInterpolator(EASE).start();
     }
     // Some Portal firmware leaves separate dialog windows without focus.
     // Mount the sheet directly above the activity and isolate keyboard focus.
@@ -138,6 +157,7 @@ final class ConsoleUi {
             if(android.os.Build.VERSION.SDK_INT>=33) SettingsPanel.registerBack(this,this::dismiss);
             content.addView(this,F,F);
             initial.requestFocusFromTouch();
+            initial.post(()->{if(isShown() && findFocus()==null)initial.requestFocusFromTouch();});
             appear(panel);
         }
         void dismiss() {
@@ -215,6 +235,7 @@ final class ConsoleUi {
         static final int PC=0,PAD=1,LINK=2,GRAPHICS=3,RETRY=4;
         final int kind, variant;
         final boolean online;
+        int accent=BLUE;
         private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.DITHER_FLAG);
         private final RectF body=new RectF(5,5,95,95);
         private final Path clip=new Path(), pad=new Path();
@@ -288,7 +309,7 @@ final class ConsoleUi {
             if(isSelected()) {
                 p.setStyle(Paint.Style.STROKE);
                 if(isFocused()) {
-                    p.setColor(0x6692dbff);
+                    p.setColor((accent&0xffffff)|0x66000000);
                     p.setStrokeWidth(5.2f);
                     c.drawRoundRect(2.6f,2.6f,97.4f,97.4f,17.4f,17.4f,p);
                 }

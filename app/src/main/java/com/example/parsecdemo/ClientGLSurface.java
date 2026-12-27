@@ -29,20 +29,39 @@ public class ClientGLSurface extends android.widget.FrameLayout {
     private Parsec parsec;
     private GLSurfaceView standard;
     private PortalEglView experimental;
-    private volatile long skipped;
+    private volatile long skipped, probes, capped;
+    // Single render-thread writer. Read cumulative counts off-thread so
+    // diagnostics never wait on the SDK lock or allocate during a draw.
+    private volatile long drawTicks, sdkCalls, freshResults, slowDraws, drawNs;
 
     String rendererName() { return experimental==null ? "GL" : "EGL"; }
     String timingSummary() {
-        return (experimental==null ? "GL" : experimental.summary())+" skipped="+skipped;
+        return (experimental==null ? "GL" : experimental.summary())+" skipped="+skipped+
+                " probes="+probes+" capped="+capped+" ticks="+drawTicks+" calls="+sdkCalls+
+                " fresh="+freshResults+" slow="+slowDraws+" drawUs="+drawNs/1000;
     }
+    private final StreamAudioPump events=new StreamAudioPump("StreamEvents",10,()->{});
+    private final java.util.concurrent.atomic.AtomicBoolean feedbackQueued=
+            new java.util.concurrent.atomic.AtomicBoolean();
+    private final Runnable feedback=()->{
+        feedbackQueued.set(false);
+        if (this.parsecAlive && !this.paused && getContext() instanceof ParsecActivity activity)
+            activity.consumeRumble();
+    };
     private final StreamAudioPump audioPump = new StreamAudioPump(() -> {
         try {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);
         } catch (SecurityException ignored) { /* Keep the regular Java priority. */ }
     });
+    final StreamTiming stats=new StreamTiming();
+    private volatile long displayPeriod=16_666_667L;
+    void recoverVideo() { pacer.recover(); }
+    long skippedFrames() { return skipped; }
+
     private final VideoPacer pacer = new VideoPacer();
     private volatile boolean lowLatency = true;
-    private boolean initialized, paused, ticking;
+    private boolean initialized, paused, ticking, retiring;
+    private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
     private final android.view.Choreographer clock = android.view.Choreographer.getInstance();
     private final android.view.Choreographer.FrameCallback tick = new android.view.Choreographer.FrameCallback() {
         @Override public void doFrame(long timeNanos) {
@@ -63,8 +82,15 @@ public class ClientGLSurface extends android.widget.FrameLayout {
     private void syncPacing() {
         if (!initialized) return;
         boolean active = !paused && parsecAlive;
-        if (active) audioPump.start(parsec::clientPollAudio);
-        else audioPump.stop();
+        if (active) {
+            Parsec owner=parsec;
+            audioPump.start(owner::clientPollAudio);
+            events.start(()->{
+                owner.clientPollEvents();
+                if (owner.clientRumblePending() && feedbackQueued.compareAndSet(false,true))
+                    post(feedback);
+            });
+        } else if (!retiring) stopReaders();
         if (experimental!=null) experimental.runFrames(active,lowLatency);
         if (standard!=null) standard.setRenderMode(active && !lowLatency ?
                 GLSurfaceView.RENDERMODE_CONTINUOUSLY : GLSurfaceView.RENDERMODE_WHEN_DIRTY);
@@ -76,17 +102,22 @@ public class ClientGLSurface extends android.widget.FrameLayout {
     }
 
     public void onPause() {
+        cancelTouchInput();
         paused = true;
         syncPacing();
-        if (standard!=null) standard.onPause();
+        if (standard!=null && !retiring) standard.onPause();
     }
 
     public void onResume() {
-        if (standard!=null) standard.onResume();
+        if (standard!=null && !retiring) standard.onResume();
+        if (paused) { recoverVideo(); stats.reset(); }
         paused = false;
         syncPacing();
     }
 
+    // Input runs on the UI thread and must never queue behind GL. Lifecycle
+    // changes take both locks after stopping the independent SDK readers.
+    private final Object inputLock = new Object();
     private final Object parsecLock = new Object();
     private volatile boolean parsecAlive = false;
 
@@ -285,13 +316,66 @@ public class ClientGLSurface extends android.widget.FrameLayout {
     }
     public boolean isZoomEnabled() { return zoomEnabled; }
 
-    public void setParsec(Parsec parsec) {
+    private void stopReaders() {
+        events.stop();
+        removeCallbacks(feedback);
+        feedbackQueued.set(false);
         audioPump.stop();
+    }
+
+    /**
+     * Close admission on the UI thread. The last draw and both SDK readers
+     * must finish before the owner may destroy this client or attach another.
+     * Timeout is a UI notification only, never permission to free a handle.
+     */
+    void retireClient(java.util.concurrent.Executor worker, long timeoutMs,
+                      Runnable onTimeout, Runnable onRetired) {
+        if (retiring) throw new IllegalStateException("Retirement already pending");
+        cancelTouchInput();
+        retiring = true;
+        synchronized (inputLock) {
+            parsecAlive = false;
+        }
+        syncPacing();
+        main.postDelayed(onTimeout, timeoutMs);
+
+        // The reader and graphics barriers run independently, so a stuck
+        // EGL thread cannot leave the old session playing audio.
+        int[] remaining = { experimental == null ? 1 : 2 };
+        Runnable drained = () -> {
+            if (--remaining[0] != 0) return; // both callbacks run on main
+            main.removeCallbacks(onTimeout);
+            removeCallbacks(feedback);
+            feedbackQueued.set(false);
+            parsec = null;
+            retiring = false;
+            onRetired.run();
+        };
+        if (experimental != null) experimental.retireAsync(drained);
+        worker.execute(() -> {
+            events.stop();
+            audioPump.stop();
+            // Never hold the UI input lock while waiting out a blocked draw.
+            synchronized (parsecLock) {
+                main.post(drained);
+            }
+        });
+    }
+
+    public void setParsec(Parsec parsec) {
+        if (retiring) throw new IllegalStateException("Client still in use");
+        cancelTouchInput();
+        stopReaders();
         if (experimental!=null && this.parsec!=null) experimental.retire();
-        synchronized (parsecLock) {
-            this.parsec = parsec;
-            this.parsecAlive = parsec != null;
-            pacer.reset();
+        synchronized (inputLock) {
+            synchronized (parsecLock) {
+                this.parsec = parsec;
+                this.parsecAlive = parsec != null;
+                pacer.reset();
+                stats.reset();
+                skipped=probes=capped=0;
+                drawTicks=sdkCalls=freshResults=slowDraws=drawNs=0;
+            }
         }
         syncPacing();
     }
@@ -301,6 +385,7 @@ public class ClientGLSurface extends android.widget.FrameLayout {
     }
 
     public void setTrackpadMode(boolean enabled) {
+        if (trackpadMode != enabled) cancelGesture();
         this.trackpadMode = enabled;
         if (enabled) {
             if (surfaceWidth > 0 && surfaceHeight > 0) {
@@ -348,18 +433,103 @@ public class ClientGLSurface extends android.widget.FrameLayout {
      *  applied. Called by the on-screen middle-button row when the user
      *  drags up/down on the M button itself. */
     public void sendScrollDelta(int ticksX, int ticksY) {
-        synchronized (parsecLock) {
+        synchronized (inputLock) {
             if (parsecAlive && parsec != null) {
                 parsec.clientSendMouseWheel(scaledTick(ticksX), scaledTick(ticksY));
             }
         }
     }
 
-    /** Press or release a specific mouse button (used by the on-screen button row). */
-    public void sendButtonExternal(int parsecButton, boolean pressed) {
-        synchronized (parsecLock) {
-            if (parsecAlive && parsec != null) parsec.clientSendMouseButton(parsecButton, pressed);
+    // Some Windows hosts miss a press and release delivered in the same tick.
+    // Keep the press immediate and only defer the release of a simulated tap.
+    private static final long TAP_HOLD_MS = 20;
+    private final Runnable[] pendingUps = new Runnable[4]; // SDK buttons 1..3
+    private long leftDownAt;
+    private boolean touchActive;
+    // One bit per source, indexed by the SDK mouse button (1..5).
+    private static final int ROW = 1, KBM = 2, HARDWARE = 4, TOUCH = 8;
+    private final int[] buttonOwners = new int[6];
+
+    private void writeButton(int button, boolean pressed) {
+        synchronized (inputLock) {
+            if (parsecAlive && parsec != null) parsec.clientSendMouseButton(button, pressed);
         }
+    }
+
+    private void setButton(int source, int button, boolean pressed) {
+        if (button < 1 || button >= buttonOwners.length) return;
+        if (pressed && (!parsecAlive || paused)) return;
+        int before = buttonOwners[button];
+        int after = pressed ? before | source : before & ~source;
+        buttonOwners[button] = after;
+        if ((before == 0) != (after == 0)) writeButton(button, after != 0);
+    }
+
+    public void sendButtonExternal(int button, boolean pressed) {
+        setButton(ROW, button, pressed);
+    }
+
+    void sendKbmButton(int button, boolean pressed) {
+        setButton(KBM, button, pressed);
+    }
+
+    private void finishTap(int button) {
+        Runnable up = pendingUps[button];
+        if (up == null) return;
+        removeCallbacks(up);
+        pendingUps[button] = null;
+        setButton(TOUCH, button, false);
+    }
+
+    private void releaseAfter(int button, long delay) {
+        if (delay <= 0) {
+            setButton(TOUCH, button, false);
+            return;
+        }
+        Runnable up = () -> finishTap(button);
+        pendingUps[button] = up;
+        postDelayed(up, delay);
+    }
+
+    void tapButton(int button) {
+        if (!parsecAlive || paused) return;
+        finishTap(button);
+        if (buttonOwners[button] != 0) return;
+        setButton(TOUCH, button, true);
+        releaseAfter(button, TAP_HOLD_MS);
+    }
+
+    private void pressLeft() {
+        finishTap(1);
+        setButton(TOUCH, 1, true);
+        leftDownAt = android.os.SystemClock.uptimeMillis();
+    }
+
+    private void releaseLeft() {
+        releaseAfter(1, TAP_HOLD_MS - (android.os.SystemClock.uptimeMillis() - leftDownAt));
+    }
+
+    private void cancelLeft() {
+        setButton(TOUCH, 1, false);
+    }
+
+    private void cancelGesture() {
+        cancelDirectPendingClick();
+        if (directLeftHeld || tapTapHoldDragActive) cancelLeft();
+        directLeftHeld = tapTapHoldDragActive = twoFingerScroll = false;
+        touchActive = panning = pinching = false;
+        lastTapUpMs = 0;
+    }
+
+    private void cancelTouchInput() {
+        cancelGesture();
+        for (int button = 1; button < pendingUps.length; button++) finishTap(button);
+        for (int button = 1; button < buttonOwners.length; button++) {
+            if (buttonOwners[button] != 0) writeButton(button, false);
+            buttonOwners[button] = 0;
+        }
+        externalButtonHeld = false;
+        lastMouseButtons = 0;
     }
 
     public void setHostDimensions(int w, int h) {
@@ -389,26 +559,14 @@ public class ClientGLSurface extends android.widget.FrameLayout {
      *  mode, or a frozen finger position. Releases all mouse buttons on the
      *  host side, clears scroll accumulation, and re-centers the cursor. */
     public void resetTouchState() {
+        cancelTouchInput();
         scrollMode = false;
         scrollAccum = 0f;
-        externalButtonHeld = false;
         downTime = 0L;
         downX = downY = 0f;
         lastX = lastY = 0f;
-        twoFingerScroll = false;
         twoFingerScrollAccum = 0f;
         twoFingerLastCentroidY = 0f;
-        tapTapHoldDragActive = false;
-        directLeftHeld = false;
-        lastTapUpMs = 0L;
-        synchronized (parsecLock) {
-            if (parsecAlive && parsec != null) {
-                // Release all standard mouse buttons defensively.
-                parsec.clientSendMouseButton(1 /* MOUSE_L */, false);
-                parsec.clientSendMouseButton(2 /* MOUSE_MIDDLE */, false);
-                parsec.clientSendMouseButton(3 /* MOUSE_R */, false);
-            }
-        }
         if (surfaceWidth > 0 && surfaceHeight > 0) {
             cursorX = surfaceWidth / 2f;
             cursorY = surfaceHeight / 2f;
@@ -420,17 +578,21 @@ public class ClientGLSurface extends android.widget.FrameLayout {
     }
 
     public void renderInit() {
-        renderInit(new Settings(getContext()).experimentalRenderer());
+        Settings settings=new Settings(getContext());
+        renderInit(settings.experimentalRenderer(),settings.presentationTiming());
     }
 
-    void renderInit(boolean useEgl) {
+    void renderInit(boolean useEgl) { renderInit(useEgl,true); }
+
+    void renderInit(boolean useEgl,boolean advanced) {
         if (useEgl) {
-            experimental=new PortalEglView(getContext(),new PortalEglView.Client() {
+            experimental=new PortalEglView(getContext(),stats,advanced,new PortalEglView.Client() {
                 @Override public void resize(int w,int h) { resizeVideo(w,h); }
                 @Override public boolean draw(DisplayPacer timing) { return drawVideo(timing); }
                 @Override public void releaseGraphics() {
                     synchronized (parsecLock) {
-                        if (parsecAlive) parsec.clientGLDestroy();
+                        // Retirement closes admission before releasing GL resources.
+                        if (parsec != null) parsec.clientGLDestroy();
                     }
                 }
                 @Override public void fallback(boolean safe) {
@@ -458,6 +620,11 @@ public class ClientGLSurface extends android.widget.FrameLayout {
     }
 
     private void resizeVideo(int width,int height) {
+        android.view.Display display=getDisplay();
+        if (display!=null) {
+            float hz=display.getRefreshRate();
+            if (hz>=30 && hz<=240) displayPeriod=Math.round(1e9/hz);
+        }
         surfaceWidth=width;
         surfaceHeight=height;
         if (cursorX==0f && cursorY==0f) {
@@ -499,19 +666,29 @@ public class ClientGLSurface extends android.widget.FrameLayout {
         synchronized (parsecLock) {
             if (!parsecAlive) return false;
             long start=System.nanoTime();
-            pacer.begin(start,timing==null && lowLatency);
-            parsec.clientPollEvents();
+            if (timing==null) pacer.begin(start,lowLatency,displayPeriod,false);
+            else pacer.begin(start,lowLatency,timing.periodNs(),timing.isLate());
             int freshCount=0, calls=0;
             boolean fresh;
+            long now;
             do {
                 fresh=parsec.clientGLRenderFrame();
                 calls++;
                 if (fresh) freshCount++;
-                long elapsed=System.nanoTime()-start;
-                if (timing==null ? !pacer.another(fresh,calls,elapsed)
-                        : !timing.takeAnother(calls,fresh,elapsed)) break;
+                now=System.nanoTime();
+                long remaining=timing==null ? Long.MAX_VALUE : timing.remaining(now);
+                if (!parsecAlive || !pacer.another(fresh,calls,now-start,remaining)) break;
             } while (true);
+            if (timing!=null) timing.requestDrainTime(pacer.needsTime());
+            drawTicks++;
+            sdkCalls+=calls;
+            freshResults+=freshCount;
+            drawNs+=now-start;
+            if (now-start>=(timing==null ? displayPeriod : timing.periodNs())) slowDraws++;
+            if (calls>1) probes++;
+            if (pacer.atLimit(calls) && fresh) capped++;
             if (freshCount==0) return false;
+            if (stats.enabled()) stats.frame(start,System.nanoTime());
             skipped+=freshCount-1;
             framesRendered++;
             return true;
@@ -527,24 +704,35 @@ public class ClientGLSurface extends android.widget.FrameLayout {
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
         super.onTouchEvent(ev);
-        if (!parsecAlive) return true;
+        if (!parsecAlive || paused) return true;
+        if (ev.getActionMasked()==MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(ev);
 
         // External mouse / trackpad input (Bluetooth, USB, DeX, ChromeOS) —
         // route to a dedicated handler so right-click + middle-click +
         // wheel land on the right host buttons.
         if (isMouseSource(ev)) return handleMouseTouchEvent(ev);
 
+        int action = ev.getActionMasked();
+        if (action == MotionEvent.ACTION_CANCEL) {
+            cancelGesture();
+            return true;
+        }
+        if (action == MotionEvent.ACTION_DOWN) {
+            if (touchActive) cancelGesture();
+            touchActive = true;
+        }
+        if (!touchActive) return true;
+        if (action == MotionEvent.ACTION_UP) touchActive = false;
+
         // Zoom mode is opt-in via the FAB. When it's OFF, every touch flows
         // straight to the regular trackpad / direct handler — pinches become
         // scroll/touch events on the host, matching how a real precision
         // touchpad behaves.
         if (zoomEnabled) {
-            scaleDetector.onTouchEvent(ev);
-
             int pointers = ev.getPointerCount();
-            int action = ev.getActionMasked();
-
             if (action == MotionEvent.ACTION_POINTER_DOWN && pointers == 2) {
+                cancelGesture();
+                touchActive = true;
                 // While zoom mode is active, the 2-finger drag pans the
                 // surface unconditionally (matches RustDesk). At 1× the pan
                 // is clamped to (0,0) so it's a no-op; the user has to pinch
@@ -553,8 +741,10 @@ public class ClientGLSurface extends android.widget.FrameLayout {
                 panLastCx = centroidX(ev);
                 panLastCy = centroidY(ev);
             }
-            if (action == MotionEvent.ACTION_UP) {
+            scaleDetector.onTouchEvent(ev);
+            if (action == MotionEvent.ACTION_UP && panning) {
                 panning = false;
+                return true;
             }
 
             if (panning && pointers >= 2 && action == MotionEvent.ACTION_MOVE
@@ -580,12 +770,23 @@ public class ClientGLSurface extends android.widget.FrameLayout {
 
     private float panLastCx = 0f, panLastCy = 0f;
 
+    void moveFromStick(int dx,int dy) {
+        if (relativeMouseMode) {
+            sendRelativeMotion(dx,dy);
+        } else if (surfaceWidth>0 && surfaceHeight>0) {
+            cursorX=clamp(cursorX+dx*sensitivity,0,surfaceWidth-1);
+            cursorY=clamp(cursorY+dy*sensitivity,0,surfaceHeight-1);
+            sendAbsoluteMotionMapped(cursorX,cursorY);
+            notifyCursor(true);
+        }
+    }
+
     /** Send a relative (pointer-lock) motion delta to the host. */
     private void sendRelativeMotion(float dx, float dy) {
         int rx = Math.round(dx * sensitivity);
         int ry = Math.round(dy * sensitivity);
         if (rx == 0 && ry == 0) return;
-        synchronized (parsecLock) {
+        synchronized (inputLock) {
             if (parsecAlive && parsec != null) parsec.clientSendMouseMotion(true, rx, ry);
         }
     }
@@ -606,7 +807,10 @@ public class ClientGLSurface extends android.widget.FrameLayout {
      *  and the local cursor is hidden (the host draws its own). Toggled by the
      *  activity's IO pump from Parsec.clientGetCursorRelative(). */
     private volatile boolean relativeMouseMode = false;
-    public void setRelativeMouseMode(boolean on) { this.relativeMouseMode = on; }
+    public void setRelativeMouseMode(boolean on) {
+        if (relativeMouseMode != on) cancelGesture();
+        relativeMouseMode = on;
+    }
     public boolean isRelativeMouseMode() { return relativeMouseMode; }
 
     @Override
@@ -663,7 +867,7 @@ public class ClientGLSurface extends android.widget.FrameLayout {
         int rx = Math.round(dx);
         int ry = Math.round(dy);
         if (rx == 0 && ry == 0) return;
-        synchronized (parsecLock) {
+        synchronized (inputLock) {
             if (parsecAlive && parsec != null) parsec.clientSendMouseMotion(true, rx, ry);
         }
     }
@@ -680,7 +884,7 @@ public class ClientGLSurface extends android.widget.FrameLayout {
             lastMouseRawY = ev.getY();
         }
 
-        int now = ev.getButtonState();
+        int now = ev.getActionMasked() == MotionEvent.ACTION_CANCEL ? 0 : ev.getButtonState();
         int changed = now ^ lastMouseButtons;
         if (changed != 0) {
             dispatchMouseButton(changed, now, MotionEvent.BUTTON_PRIMARY,
@@ -698,11 +902,7 @@ public class ClientGLSurface extends android.widget.FrameLayout {
                                      int parsecButton) {
         if ((changed & androidMask) == 0) return;
         boolean pressed = (now & androidMask) != 0;
-        synchronized (parsecLock) {
-            if (parsecAlive && parsec != null) {
-                parsec.clientSendMouseButton(parsecButton, pressed);
-            }
-        }
+        setButton(HARDWARE, parsecButton, pressed);
     }
 
     private static boolean isMouseSource(MotionEvent ev) {
@@ -728,7 +928,7 @@ public class ClientGLSurface extends android.widget.FrameLayout {
                     if (directPendingClick == null) return;
                     directPendingClick = null;
                     sendAbsoluteMotionMapped(x, y);
-                    sendButton(true);
+                    pressLeft();
                     directLeftHeld = true;
                 };
                 postDelayed(directPendingClick, DIRECT_CLICK_DEFER_MS);
@@ -741,7 +941,7 @@ public class ClientGLSurface extends android.widget.FrameLayout {
                 // release the held button so we don't drag-select.
                 cancelDirectPendingClick();
                 if (directLeftHeld) {
-                    sendButton(false);
+                    cancelLeft();
                     directLeftHeld = false;
                 }
                 beginTwoFingerScroll(ev);
@@ -762,24 +962,17 @@ public class ClientGLSurface extends android.widget.FrameLayout {
                 // Stay in scroll mode until the LAST finger lifts — bouncing
                 // back to drag mid-gesture causes spurious clicks.
                 return true;
-            case MotionEvent.ACTION_UP:
-            case MotionEvent.ACTION_CANCEL: {
+            case MotionEvent.ACTION_UP: {
                 if (twoFingerScroll) {
-                    if (action == MotionEvent.ACTION_UP) maybeFireTwoFingerTap(ev);
+                    maybeFireTwoFingerTap(ev);
                     twoFingerScroll = false;
                 } else if (directLeftHeld) {
-                    sendButton(false);
+                    releaseLeft();
                     directLeftHeld = false;
                 } else if (directPendingClick != null) {
-                    // Very fast tap that lifted before the defer window: fire
-                    // a synchronous click+release at the touch position so
-                    // the user still gets a click.
-                    final float x = ev.getX();
-                    final float y = ev.getY();
                     cancelDirectPendingClick();
-                    sendAbsoluteMotionMapped(x, y);
-                    sendButton(true);
-                    sendButton(false);
+                    sendAbsoluteMotionMapped(ev.getX(), ev.getY());
+                    tapButton(1);
                 }
                 return true;
             }
@@ -819,7 +1012,7 @@ public class ClientGLSurface extends android.widget.FrameLayout {
                         && distFromLastTap <= TAP_TAP_HOLD_SLOP_PX
                         && !externalButtonHeld) {
                     tapTapHoldDragActive = true;
-                    sendButton(true);
+                    pressLeft();
                 }
                 // Consume the trigger either way so a slow third tap doesn't
                 // re-engage drag.
@@ -830,7 +1023,7 @@ public class ClientGLSurface extends android.widget.FrameLayout {
                 // Second finger → two-finger scroll. If a tap-tap-hold drag was
                 // in progress, release the left button so we don't drag-select.
                 if (tapTapHoldDragActive) {
-                    sendButton(false);
+                    cancelLeft();
                     tapTapHoldDragActive = false;
                 }
                 // Restore the cursor to where the gesture started so the brief
@@ -897,7 +1090,7 @@ public class ClientGLSurface extends android.widget.FrameLayout {
                     return true;
                 }
                 if (tapTapHoldDragActive) {
-                    sendButton(false);
+                    releaseLeft();
                     tapTapHoldDragActive = false;
                     return true;
                 }
@@ -908,8 +1101,7 @@ public class ClientGLSurface extends android.widget.FrameLayout {
                 // Tap-to-click is suppressed while an external mouse button is held
                 // (the user is mid-click-drag) and while in scroll mode.
                 if (!moved && dt <= TAP_MAX_MS && !externalButtonHeld && !scrollMode) {
-                    sendButton(true);
-                    sendButton(false);
+                    tapButton(1);
                     // Remember this tap so a quick follow-up tap-and-hold can
                     // promote into a click-drag gesture.
                     lastTapUpMs = ev.getEventTime();
@@ -918,13 +1110,6 @@ public class ClientGLSurface extends android.widget.FrameLayout {
                 }
                 return true;
             }
-            case MotionEvent.ACTION_CANCEL:
-                if (twoFingerScroll) twoFingerScroll = false;
-                if (tapTapHoldDragActive) {
-                    sendButton(false);
-                    tapTapHoldDragActive = false;
-                }
-                return true;
         }
         return true;
     }
@@ -971,12 +1156,7 @@ public class ClientGLSurface extends android.widget.FrameLayout {
         float totalDx = Math.abs(twoFingerLastCentroidX - twoFingerDownCentroidX);
         float totalDy = Math.abs(twoFingerLastCentroidY - twoFingerDownCentroidY);
         if (totalDx + totalDy > TWO_FINGER_TAP_SLOP_PX) return;
-        synchronized (parsecLock) {
-            if (parsecAlive && parsec != null) {
-                parsec.clientSendMouseButton(3 /* MOUSE_R */, true);
-                parsec.clientSendMouseButton(3 /* MOUSE_R */, false);
-            }
-        }
+        tapButton(3);
     }
 
     private float centroidY(MotionEvent ev) {
@@ -1014,31 +1194,27 @@ public class ClientGLSurface extends android.widget.FrameLayout {
     }
 
     private void sendAbsoluteMotion(int x, int y) {
-        synchronized (parsecLock) {
+        synchronized (inputLock) {
             if (parsecAlive && parsec != null) parsec.clientSendMouseMotion(false, x, y);
         }
     }
 
-    private void sendButton(boolean pressed) {
-        synchronized (parsecLock) {
-            if (parsecAlive && parsec != null) parsec.clientSendMouseButton(parsec.MOUSE_L, pressed);
-        }
-    }
-
     private void sendWheel(int x, int y) {
-        synchronized (parsecLock) {
+        synchronized (inputLock) {
             if (parsecAlive && parsec != null) parsec.clientSendMouseWheel(x, y);
         }
     }
 
     private void notifyCursor(final boolean visible) {
         if (trackpadListener == null) return;
-        final float x = cursorX;
-        final float y = cursorY;
-        post(new Runnable() {
-            @Override public void run() {
-                if (trackpadListener != null) trackpadListener.onTrackpadCursorChanged(x, y, visible);
-            }
-        });
+        if (android.os.Looper.myLooper()==android.os.Looper.getMainLooper()) {
+            trackpadListener.onTrackpadCursorChanged(cursorX,cursorY,visible);
+        } else {
+            // Only a surface resize needs to marshal the update to the UI.
+            post(()->{
+                if (parsecAlive && trackpadListener!=null && trackpadMode && !relativeMouseMode)
+                    trackpadListener.onTrackpadCursorChanged(cursorX,cursorY,visible);
+            });
+        }
     }
 }

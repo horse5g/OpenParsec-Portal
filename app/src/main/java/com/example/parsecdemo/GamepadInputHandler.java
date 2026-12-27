@@ -59,12 +59,16 @@ final class GamepadInputHandler implements InputManager.InputDeviceListener {
         }
     }
 
-    boolean handleKeyEvent(KeyEvent ev) {
-        InputDevice dev = ev.getDevice();
+    static boolean isControllerKey(KeyEvent ev) {
         // The event itself may be tagged KEYBOARD or DPAD even when the
         // issuing device has gamepad capabilities.
-        if (!isPad(dev) && !ev.isFromSource(InputDevice.SOURCE_GAMEPAD)
-                && !ev.isFromSource(InputDevice.SOURCE_JOYSTICK)) return false;
+        return isPad(ev.getDevice()) || ev.isFromSource(InputDevice.SOURCE_GAMEPAD)
+                || ev.isFromSource(InputDevice.SOURCE_JOYSTICK);
+    }
+
+    boolean handleKeyEvent(KeyEvent ev) {
+        if (!isControllerKey(ev)) return false;
+        InputDevice dev = ev.getDevice();
         int code = ev.getKeyCode();
         boolean down = ev.getAction() == KeyEvent.ACTION_DOWN;
         if (!down && ev.getAction() != KeyEvent.ACTION_UP) return false;
@@ -97,7 +101,7 @@ final class GamepadInputHandler implements InputManager.InputDeviceListener {
         select(ev.getDeviceId());
         stick(dev, ev, MotionEvent.AXIS_X, Parsec.GAMEPAD_AXIS_LX);
         stick(dev, ev, MotionEvent.AXIS_Y, Parsec.GAMEPAD_AXIS_LY);
-        boolean z = has(dev, MotionEvent.AXIS_Z) && has(dev, MotionEvent.AXIS_RZ);
+        boolean z = usesZ(dev);
         stick(dev, ev, z ? MotionEvent.AXIS_Z : MotionEvent.AXIS_RX, Parsec.GAMEPAD_AXIS_RX);
         stick(dev, ev, z ? MotionEvent.AXIS_RZ : MotionEvent.AXIS_RY, Parsec.GAMEPAD_AXIS_RY);
         trigger(dev, ev, MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_BRAKE, Parsec.GAMEPAD_AXIS_TRIGGERL);
@@ -136,7 +140,11 @@ final class GamepadInputHandler implements InputManager.InputDeviceListener {
         pad.onAxis(target, Math.round(Math.max(0f, Math.min(1f, value)) * 32767f));
     }
 
-    private static int mapKey(int keyCode) {
+    static boolean usesZ(InputDevice dev) {
+        return has(dev, MotionEvent.AXIS_Z) && has(dev, MotionEvent.AXIS_RZ);
+    }
+
+    static int mapKey(int keyCode) {
         switch (keyCode) {
             case KeyEvent.KEYCODE_BUTTON_A: return Parsec.GAMEPAD_BUTTON_A;
             case KeyEvent.KEYCODE_BUTTON_B: return Parsec.GAMEPAD_BUTTON_B;

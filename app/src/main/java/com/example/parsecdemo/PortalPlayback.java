@@ -92,5 +92,6 @@ final class PortalPlayback extends AudioDeviceCallback {
     }
     static native void configure(int port,int level);
     static native int[] silentProbe(boolean recovery);
+    static native boolean delayProbe();
     static native int[] gapProbe();
 }

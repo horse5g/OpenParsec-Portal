@@ -21,7 +21,34 @@ final class GamepadBridge {
     final Source physical = new Source();
     final Source touch = new Source();
     private boolean attached;
-    private boolean passthrough;
+    private boolean passthrough, detached;
+    private KbmMapper keyboard;
+
+    void keyboard(KbmMapper mapper) {
+        physical.release();
+        touch.release();
+        keyboard=mapper;
+    }
+
+    // Announce the pad before the first button press, including when the
+    // hardware is currently unavailable. Never overwrite an active hold.
+    void ensureAttached() {
+        if(!attached && !detached && !passthrough) ok(out.button(ID,0,false));
+    }
+
+    void neutral() {
+        physical.release();
+        touch.release();
+    }
+
+    void setDetached(boolean value) {
+        if(detached==value)return;
+        if(value) disconnect();
+        detached=value;
+        // A neutral update can attach the standard Parsec pad before the
+        // next physical press. The USB helper manages its own attachment.
+        if(!value) ensureAttached();
+    }
 
     void passthrough(boolean active) {
         if (passthrough == active) return;
@@ -38,7 +65,11 @@ final class GamepadBridge {
         private final int[] axes = new int[sentAxes.length];
 
         @Override public void onButton(int button, boolean pressed) {
-            if (passthrough) return;
+            if (keyboard!=null) {
+                if (this==physical) keyboard.onButton(button, pressed);
+                return;
+            }
+            if (passthrough || detached) return;
             buttons[button] = pressed;
             boolean down = physical.buttons[button] || touch.buttons[button];
             if (sentButtons[button] != down && ok(out.button(ID, button, down))) {
@@ -47,7 +78,11 @@ final class GamepadBridge {
         }
 
         @Override public void onAxis(int axis, int value) {
-            if (passthrough) return;
+            if (keyboard!=null) {
+                if (this==physical) keyboard.onAxis(axis, value);
+                return;
+            }
+            if (passthrough || detached) return;
             axes[axis] = value;
             int merged = touch.axes[axis] != 0 ? touch.axes[axis] : physical.axes[axis];
             if (sentAxes[axis] != merged && ok(out.axis(ID, axis, merged))) {
@@ -56,6 +91,10 @@ final class GamepadBridge {
         }
 
         void release() {
+            if(keyboard!=null) {
+                if(this==physical)keyboard.release();
+                return;
+            }
             for (int i = 0; i < buttons.length; i++) onButton(i, false);
             for (int i = 0; i < axes.length; i++) onAxis(i, 0);
         }
@@ -75,12 +114,15 @@ final class GamepadBridge {
     }
 
     String status() {
+        if (keyboard!=null) return detached?"KBM · pad disconnected":"Keyboard & mouse";
+        if (detached) return "Gamepad disconnected";
         if (passthrough) return "DualSense · USB passthrough";
         if (lastError != 0) return "Gamepad error " + lastError;
         return attached ? "Gamepad 1 · " + accepted + " updates" : "Gamepad · waiting for input";
     }
 
     void disconnect() {
+        if(keyboard!=null) keyboard.release();
         if (attached) out.unplug(ID);
         physical.reset();
         touch.reset();

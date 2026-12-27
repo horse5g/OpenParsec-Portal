@@ -32,6 +32,16 @@ public final class Settings {
                 .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
+    MenuTheme palette() {
+        try {return MenuTheme.valueOf(sp.getString("menuPalette",MenuTheme.OCEAN.name()));}
+        catch(IllegalArgumentException e){return MenuTheme.OCEAN;}
+    }
+    void palette(MenuTheme value){sp.edit().putString("menuPalette",value.name()).apply();}
+    boolean menuMotion(){return sp.getBoolean("menuMotion",true);}
+    void menuMotion(boolean value){sp.edit().putBoolean("menuMotion",value).apply();}
+    boolean gameArtwork(){return sp.getBoolean("gameArtwork",true);}
+    void gameArtwork(boolean value){sp.edit().putBoolean("gameArtwork",value).apply();}
+
     public String cursorMode() { return sp.getString("cursorMode", CURSOR_TOUCHPAD); }
     public void cursorMode(String v) { sp.edit().putString("cursorMode", v).apply(); }
 
@@ -61,6 +71,9 @@ public final class Settings {
     public boolean decoderCompatibility() { return sp.getBoolean("decoderCompat", false); }
     public void decoderCompatibility(boolean v) { sp.edit().putBoolean("decoderCompat", v).apply(); }
 
+    public boolean presentationTiming() { return sp.getBoolean("presentationTiming",true); }
+    public void presentationTiming(boolean on) { sp.edit().putBoolean("presentationTiming",on).apply(); }
+
     public boolean experimentalRenderer() { return sp.getBoolean("experimentalEgl", false); }
     public void experimentalRenderer(boolean v) { sp.edit().putBoolean("experimentalEgl", v).apply(); }
 
@@ -69,6 +82,9 @@ public final class Settings {
 
     public boolean lowLatency() { return sp.getBoolean("lowLatency", true); }
     public void lowLatency(boolean v) { sp.edit().putBoolean("lowLatency", v).apply(); }
+
+    public boolean detailedStats() { return sp.getBoolean("detailedStats", false); }
+    public void detailedStats(boolean v) { sp.edit().putBoolean("detailedStats", v).apply(); }
 
     public boolean showStats() { return sp.getBoolean("showStats", false); }
     public void showStats(boolean v) { sp.edit().putBoolean("showStats", v).apply(); }
@@ -98,6 +114,42 @@ public final class Settings {
     }
 
     public int decoderSoftwareFlag() { return decoderCompatibility() ? 1 : 0; }
+
+    static final int PRESETS=3;
+    int kbmPreset() {
+        int slot=sp.getInt("kbm.active",0);
+        return slot>=0 && slot<PRESETS?slot:0;
+    }
+    private String prefix(int slot) {
+        return slot==0?"kbm.":"kbm.preset."+slot+".";
+    }
+
+    int[] kbmBindings() { return kbmBindings(kbmPreset()); }
+    int[] kbmBindings(int slot) {
+        int[] result=KbmMapper.DEFAULTS.clone();
+        for(int i=0;i<result.length;i++) {
+            int code=sp.getInt(prefix(slot)+i,result[i]);
+            if(KbmMapper.valid(code)) result[i]=code;
+        }
+        return result;
+    }
+
+    void saveBindings(int[] bindings) {
+        SharedPreferences.Editor edit=sp.edit();
+        writeBindings(edit,kbmPreset(),bindings);
+        edit.apply();
+    }
+
+    private void writeBindings(SharedPreferences.Editor edit,int slot,int[] bindings) {
+        String key=prefix(slot);
+        for(int i=0;i<bindings.length;i++)edit.putInt(key+i,bindings[i]);
+    }
+
+    void savePresets(int active,int[][] presets) {
+        SharedPreferences.Editor edit=sp.edit().putInt("kbm.active",active);
+        for(int slot=0;slot<PRESETS;slot++)writeBindings(edit,slot,presets[slot]);
+        edit.apply();
+    }
 
     public boolean physicalController() { return sp.getBoolean("physicalController", true); }
     public void physicalController(boolean v) { sp.edit().putBoolean("physicalController", v).apply(); }

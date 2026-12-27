@@ -1,5 +1,6 @@
 #include "aaudio.h"
 #include "continuity.h"
+#include "playback_clock.h"
 
 #include <aaudio/AAudio.h>
 #include <android/log.h>
@@ -19,12 +20,36 @@
 static atomic_int preferred_port;
 static atomic_int gain_q15 = 32768;
 
+// Optional per-session correction for sources whose audio is already ahead.
+// Only the SDK polling thread accesses this FIFO. Use monotonic arrival times
+// so pauses in the source never turn into additional delay.
+#define DELAY_SLOTS 256
+#define SLOT_FRAMES 480
+struct delayed_block {
+    int64_t received;
+    int frames;
+    int16_t pcm[SLOT_FRAMES*2];
+};
+struct delay_queue {
+    int head, count, port;
+    int64_t last_tick;
+    struct delayed_block blocks[DELAY_SLOTS];
+};
+
 struct aaudio {
+    atomic_int delay_ms;
+    struct delay_queue *delay;
     AAudioStream *stream;
     int32_t requested, timeouts, xruns;
     struct continuity history;
     int64_t observed_read, observed_ms, fill_after;
     int discontinuity;
+    struct playback_clock clock;
+    int64_t sample_ms, position, position_ns;
+    int64_t underruns, restarts, gaps, retired, overflow;
+    int margin_ms;
+    // Writer publishes a coherent sample under the short producer mutex.
+    int64_t snapshot[AUDIO_STATS], snapshot_ms;
     int burst, replacement, fading;
     int64_t last_input_ms, recover_until_ms;
     int64_t report_ms;
@@ -66,6 +91,9 @@ static void release_stream(struct aaudio *ctx)
     AAudioStream_requestStop(ctx->stream);
     AAudioStream_close(ctx->stream);
     ctx->stream = NULL;
+    pthread_mutex_lock(&ctx->lock);
+    ctx->snapshot_ms=0;
+    pthread_mutex_unlock(&ctx->lock);
 }
 
 // The Portal's low latency MMAP endpoint can stop consuming data while
@@ -94,6 +122,9 @@ static int open_stream(struct aaudio *ctx, int port)
     memset(&ctx->history,0,sizeof(ctx->history));
     ctx->observed_read = ctx->observed_ms = ctx->fill_after = 0;
     ctx->replacement = ctx->fading = 0;
+    ctx->clock=(struct playback_clock){0};
+    ctx->sample_ms=ctx->position_ns=0;
+    ctx->margin_ms=4;
     ctx->burst = AAudioStream_getFramesPerBurst(ctx->stream);
     // Portal AAudio reports 962 including padding. AudioFlinger consumes
     // exactly 960. Don't mistake a full 20 ms block for a two-frame gap.
@@ -145,6 +176,13 @@ static void output(struct aaudio *ctx, int16_t *pcm, int frames, int port, int d
     if (gain != 32768)
         for (int i=0;i<frames*2;i++) pcm[i] = scale(pcm[i],gain);
     int32_t xruns = AAudioStream_getXRunCount(ctx->stream);
+    if (xruns>ctx->xruns) {
+        ctx->underruns+=xruns-ctx->xruns;
+        ctx->clock=(struct playback_clock){0};
+        ctx->position_ns=0;
+        // React to missed mixer ticks without raising steady buffer size.
+        ctx->margin_ms=6;
+    }
     if (!gain || xruns > ctx->xruns) {
         memset(&ctx->history,0,sizeof(ctx->history));
         if (gain) blend_start(pcm,frames,0,0);
@@ -164,8 +202,10 @@ static void output(struct aaudio *ctx, int16_t *pcm, int frames, int port, int d
 #endif
         written=AAudioStream_write(ctx->stream,pcm,frames,40000000);
         if (written<=0) {
+            ctx->fading=1;
             if ((written==0 || written==AAUDIO_ERROR_TIMEOUT) && ++ctx->timeouts<3) return;
             __android_log_print(ANDROID_LOG_WARN,TAG,"Restarting mixer after write result %d",written);
+            ctx->restarts++;
             release_stream(ctx);
             ctx->retry_ms=now_ms()+80;
             return;
@@ -190,14 +230,37 @@ static int ready_frames(struct aaudio *ctx)
     int64_t read = AAudioStream_getFramesRead(ctx->stream);
     int64_t now = now_ms();
     // A changed playback head means a mixer tick occurred sometime
-    // after our previous observation. Wait until four ms before the
+    // after our previous observation. Normally wait until four ms before the
     // earliest next tick so real samples get priority over concealment.
     if (read != ctx->observed_read) {
         ctx->observed_read = read;
-        ctx->fill_after = ctx->observed_ms + ctx->burst/48 - 4;
+        ctx->fill_after = ctx->observed_ms + ctx->burst/48 - ctx->margin_ms;
     }
     ctx->observed_ms = now;
-    int64_t n = AAudioStream_getFramesWritten(ctx->stream) - read;
+    int64_t written=AAudioStream_getFramesWritten(ctx->stream);
+    int64_t n=written-read;
+    if (now-ctx->sample_ms>=250) {
+        ctx->sample_ms=now;
+        int64_t position, time;
+        if (AAudioStream_getTimestamp(ctx->stream,CLOCK_MONOTONIC,&position,&time)==AAUDIO_OK &&
+                position>=0 && position<=written && time>ctx->position_ns &&
+                time/1000000<=now+50 && time/1000000>=now-500) {
+            ctx->position=position;
+            ctx->position_ns=time;
+            clock_sample(&ctx->clock,position,time);
+        } else if (now-ctx->position_ns/1000000>1000) {
+            ctx->position_ns=0;
+            ctx->clock=(struct playback_clock){0};
+        }
+        pthread_mutex_lock(&ctx->lock);
+        int64_t values[AUDIO_STATS]={written,read,ctx->count,ctx->underruns,ctx->restarts,
+            ctx->gaps,ctx->retired,ctx->overflow,
+            ctx->clock.windows>=3 ? lround(ctx->clock.ppm) : INT64_MIN,
+            ctx->position_ns ? ctx->position : -1};
+        memcpy(ctx->snapshot,values,sizeof(values));
+        ctx->snapshot_ms=now;
+        pthread_mutex_unlock(&ctx->lock);
+    }
     return n >= 0 && n <= INT32_MAX ? (int)n : -1;
 }
 
@@ -224,6 +287,7 @@ static void cover_gap(struct aaudio *ctx, int16_t *pcm)
     if (!empty || port != atomic_load(&preferred_port)) return;
     int n = AAudioStream_write(ctx->stream,pcm,need,0);
     if (n <= 0) return;
+    if (!ctx->fading) ctx->gaps++;
     ctx->history.covered += n;
     ctx->fading = 1;
     if (now_ms() > ctx->recover_until_ms) ctx->replacement = 0;
@@ -244,10 +308,9 @@ static void retire_late(struct aaudio *ctx, int ready, int64_t now)
     if (ctx->replacement <= 0 || ready < 0) return;
     // Leave the normal three-period mixer capacity alone. Trim only
     // when late packets would otherwise wait behind a full mixer.
-    int excess = ready + ctx->count - 3*ctx->burst;
-    if (excess <= 0) return;
-    int n = excess < ctx->replacement ? excess : ctx->replacement;
-    if (n > ctx->count) n = ctx->count;
+    int n=late_frames(ready,ctx->count,ctx->burst,ctx->replacement);
+    if (!n) return;
+    ctx->retired+=n;
     ctx->head = (ctx->head + n) % QUEUE_FRAMES;
     ctx->count -= n;
     ctx->replacement -= n;
@@ -275,6 +338,9 @@ static void *playback(void *opaque)
             // A slightly slow source can miss a mixer deadline even with
             // a packet every 10 ms. Check within that interval as well.
             int64_t wake = now_ms() + (age < 5 ? 5-age : 2);
+            // Real packets signal ready immediately. A known mixer deadline
+            // avoids redundant 2 ms wakeups while there is still enough PCM.
+            if (ctx->fill_after>wake && ctx->fill_after-wake<=20) wake=ctx->fill_after;
             struct timespec ts = {wake/1000,(wake%1000)*1000000};
             if (pthread_cond_timedwait(&ctx->ready,&ctx->lock,&ts)==ETIMEDOUT &&
                     !ctx->count && !ctx->stopping) {
@@ -312,6 +378,7 @@ static void *playback(void *opaque)
         int gap = ctx->longest_gap_ms, lost = ctx->lost, edges = ctx->edges;
         if (report) {
             ctx->report_ms=now;
+            if (ctx->margin_ms>4) ctx->margin_ms--;
             ctx->longest_gap_ms=ctx->lost=ctx->edges=0;
         }
         pthread_mutex_unlock(&ctx->lock);
@@ -327,6 +394,17 @@ static void *playback(void *opaque)
     release_stream(ctx);
     memset(&ctx->history,0,sizeof(ctx->history));
     return NULL;
+}
+
+int aaudio_stats(struct aaudio *ctx,int64_t *out)
+{
+    if (!ctx) return 0;
+    pthread_mutex_lock(&ctx->lock);
+    int valid=ctx->snapshot_ms && now_ms()-ctx->snapshot_ms<1000 &&
+              ctx->queued_port==atomic_load(&preferred_port);
+    if (valid) memcpy(out,ctx->snapshot,sizeof(ctx->snapshot));
+    pthread_mutex_unlock(&ctx->lock);
+    return valid;
 }
 
 void aaudio_init(struct aaudio **ctx_out)
@@ -358,15 +436,15 @@ void aaudio_destroy(struct aaudio **ctx_out)
     pthread_cond_signal(&ctx->ready);
     pthread_mutex_unlock(&ctx->lock);
     pthread_join(ctx->thread,NULL);
+    free(ctx->delay);
     pthread_cond_destroy(&ctx->ready);
     pthread_mutex_destroy(&ctx->lock);
     free(ctx);
     *ctx_out=NULL;
 }
 
-void aaudio_play(int16_t *pcm, uint32_t frames, void *opaque)
+static void enqueue(int16_t *pcm, uint32_t frames, struct aaudio *ctx, int port)
 {
-    struct aaudio *ctx=opaque;
     if (!ctx || !pcm || !frames) return;
     if (frames>QUEUE_FRAMES) {
         pcm+=(size_t)(frames-QUEUE_FRAMES)*2;
@@ -378,7 +456,6 @@ void aaudio_play(int16_t *pcm, uint32_t frames, void *opaque)
     if (ctx->last_input_ms && gap>ctx->longest_gap_ms && gap<INT32_MAX)
         ctx->longest_gap_ms=(int)gap;
     ctx->last_input_ms=now;
-    int port=atomic_load(&preferred_port);
     if (port!=ctx->queued_port) {
         ctx->queued_port=port;
         ctx->previous_frames=0;
@@ -395,6 +472,7 @@ void aaudio_play(int16_t *pcm, uint32_t frames, void *opaque)
     ctx->previous_frames=(int)frames;
     ctx->count+=(int)frames;
     if (ctx->count>QUEUE_FRAMES) {
+        ctx->overflow+=ctx->count-QUEUE_FRAMES;
         ctx->lost += ctx->count-QUEUE_FRAMES;
         ctx->discontinuity=1;
         ctx->head=(tail+frames)%QUEUE_FRAMES;
@@ -403,6 +481,98 @@ void aaudio_play(int16_t *pcm, uint32_t frames, void *opaque)
     pthread_cond_signal(&ctx->ready);
     pthread_mutex_unlock(&ctx->lock);
 }
+
+void aaudio_set_delay(struct aaudio *ctx, int millis)
+{
+    if (ctx && millis>=0 && millis<=1000) atomic_store(&ctx->delay_ms,millis);
+}
+
+static void push_delayed(struct delay_queue *q, const int16_t *pcm, uint32_t frames, int64_t now)
+{
+    while (frames) {
+        if (q->count==DELAY_SLOTS) {
+            q->head=(q->head+1)%DELAY_SLOTS;
+            q->count--;
+        }
+        struct delayed_block *b=&q->blocks[(q->head+q->count++)%DELAY_SLOTS];
+        b->received=now;
+        b->frames=frames>SLOT_FRAMES?SLOT_FRAMES:(int)frames;
+        memcpy(b->pcm,pcm,b->frames*2*sizeof(int16_t));
+        pcm+=2*b->frames;
+        frames-=b->frames;
+    }
+}
+
+static struct delayed_block *pop_due(struct delay_queue *q, int64_t now, int ms, int port)
+{
+    // Never redirect old audio to another output or replay it on resume.
+    if (port!=q->port || now-q->last_tick>100 || !ms) {
+        q->count=q->head=0;
+        q->port=port;
+    }
+    q->last_tick=now;
+    while (q->count) {
+        struct delayed_block *b=&q->blocks[q->head];
+        int64_t late=now-b->received-ms;
+        if (late<0) break;
+        q->head=(q->head+1)%DELAY_SLOTS;
+        q->count--;
+        // Reducing the offset drops obsolete samples instead of speeding up.
+        if (late<60) return b;
+    }
+    return NULL;
+}
+
+void aaudio_tick(struct aaudio *ctx)
+{
+    int ms=atomic_load(&ctx->delay_ms);
+    if (!ms) {
+        if (ctx->delay) { free(ctx->delay); ctx->delay=NULL; }
+        return;
+    }
+    if (!ctx->delay) ctx->delay=calloc(1,sizeof(struct delay_queue));
+    if (!ctx->delay) return;
+    int port=atomic_load(&preferred_port);
+    int64_t now=now_ms();
+    struct delayed_block *b;
+    while ((b=pop_due(ctx->delay,now,ms,port))) enqueue(b->pcm,b->frames,ctx,port);
+}
+
+void aaudio_play(int16_t *pcm, uint32_t frames, void *opaque)
+{
+    struct aaudio *ctx=opaque;
+    if (!ctx || !pcm || !frames) return;
+    int port=atomic_load(&preferred_port);
+    if (!ctx->delay) {
+        enqueue(pcm,frames,ctx,port);
+        return;
+    }
+    if (ctx->delay->port==port) push_delayed(ctx->delay,pcm,frames,now_ms());
+}
+
+#ifndef NDEBUG
+JNIEXPORT jboolean JNICALL
+Java_com_example_parsecdemo_PortalPlayback_delayProbe(JNIEnv *env, jclass cls)
+{
+    struct delay_queue *q=calloc(1,sizeof(*q));
+    if (!q) return JNI_FALSE;
+    int16_t data[960]={0};
+    int ok=1;
+    for (int t=0;t<10000;t+=10) {
+        struct delayed_block *b=pop_due(q,t,500,7);
+        if (t<500 ? b!=NULL : (!b || b->pcm[0]!=t-500 || b->frames!=480)) ok=0;
+        data[0]=t;
+        push_delayed(q,data,480,t);
+    }
+    if (pop_due(q,10000,500,8) || q->count) ok=0;
+    for (int i=0;i<300;i++) push_delayed(q,data,480,10000);
+    if (q->count!=DELAY_SLOTS || pop_due(q,10200,200,8) || q->count) ok=0;
+    push_delayed(q,data,480,10200);
+    if (pop_due(q,10295,25,8) || q->count) ok=0;
+    free(q);
+    return ok?JNI_TRUE:JNI_FALSE;
+}
+#endif
 
 #ifndef NDEBUG
 // In-memory continuity check. No samples here reach Android.
@@ -470,6 +640,9 @@ Java_com_example_parsecdemo_PortalPlayback_gapProbe(JNIEnv *env, jclass cls)
         atomic_load(&ctx->test_filled)-initial,atomic_load(&ctx->test_skipped),
         atomic_load(&ctx->test_xruns)-initial_xruns,steady/50,after/50,
         atomic_load(&ctx->test_frames),check_continuity()};
+    int64_t values[AUDIO_STATS];
+    if (!aaudio_stats(ctx,values) || values[0]<values[1] || values[1]<=0 ||
+        values[2]<0 || values[2]>QUEUE_FRAMES || values[5]==0) info[8]=0;
     aaudio_destroy(&ctx);
     jintArray result=(*env)->NewIntArray(env,9);
     (*env)->SetIntArrayRegion(env,result,0,9,info);

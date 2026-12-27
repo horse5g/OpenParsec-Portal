@@ -36,6 +36,7 @@ set_target_properties( libMain PROPERTIES IMPORTED_LOCATION ${LIB_DST}/${ANDROID
 set(CC_FILES
 	${CPP_ROOT}/bindings.c
 	${CPP_ROOT}/aaudio.c
+	${CPP_ROOT}/presentation.c
 )
 
 add_library( parsec-bindings SHARED ${CC_FILES} )
@@ -46,4 +47,4 @@ target_include_directories(parsec-bindings PRIVATE
 # LINK (Seperated by library origin)
 target_link_libraries(
 	parsec-bindings libMain
-	GLESv2 z jnigraphics mediandk aaudio OpenMAXAL log android)
+	EGL GLESv2 z jnigraphics mediandk aaudio OpenMAXAL log android)

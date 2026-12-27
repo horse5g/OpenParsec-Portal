@@ -8,7 +8,11 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.ConnectivityManager;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputType;
@@ -35,6 +39,8 @@ import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import parsec.bindings.Parsec;
 
@@ -54,7 +60,7 @@ public class ParsecActivity extends Activity {
     private final StreamWifi streamWifi = new StreamWifi();
 
     private void syncStreamWifi() {
-        streamWifi.update(this, resumed && !isReconnecting && surface != null
+        streamWifi.update(this, resumed && surface != null
                 && parsec != null && settings.wifiLatency());
     }
     private TextView statusView;
@@ -65,19 +71,22 @@ public class ParsecActivity extends Activity {
     private long lastMenuPress=-1000;
     private int menuAxis;
     private Runnable unregisterMenu;
-    private boolean menuOpen(){return fab!=null && fab.isMenuOpen();}
+    boolean menuOpen(){return fab!=null && fab.isMenuOpen();}
 
     private void toggleMicMenu() {
-        if(!resumed || !hasWindowFocus() || fab==null || settingsOverlay!=null ||
+        if(!resumed || !hasWindowFocus() || fab==null ||
+                (settingsOverlay!=null && !(settingsOverlay instanceof KbmPanel)) ||
                 ConsoleUi.Sheet.current(this)!=null) return;
         long now=android.os.SystemClock.elapsedRealtime();
         // The same physical press may arrive via both HID and Android.
         if(now-lastMenuPress<210)return;
         lastMenuPress=now;
-        fab.toggleMenu();
+        if(settingsOverlay instanceof KbmPanel panel)panel.toggleListening();
+        else fab.toggleMenu();
     }
-    private void menuChanged() {
+    void menuChanged() {
         menuAxis=0;
+        if (!menuOpen() && surface!=null) surface.recoverVideo();
         if(menuOpen()) {
             controller.release();
             if(virtualGamepad!=null) virtualGamepad.releaseTouches();
@@ -87,7 +96,8 @@ public class ParsecActivity extends Activity {
             unregisterMenu.run();
             unregisterMenu=null;
         }
-        if(dualSense!=null) dualSense.suspendInput(!resumed || menuOpen() || !hasWindowFocus() || settingsOverlay!=null);
+        // A reconnect may have completed while the overlay prevented link creation.
+        updateLink();
     }
     @android.annotation.TargetApi(33)
     private void registerMenuBack() {
@@ -129,36 +139,201 @@ public class ParsecActivity extends Activity {
 
     /** Virtual on-screen gamepad overlay; null when hidden. */
     private PortalPlayback playback;
+    private int audioDelayMs;
+    int audioDelayMs() { return audioDelayMs; }
+    void setAudioDelayMs(int ms) {
+        audioDelayMs=Math.max(0,Math.min(1000,ms));
+        if (parsec!=null) parsec.clientAudioDelay(audioDelayMs);
+    }
     private DualSenseLink dualSense;
-    private boolean resumed, linked;
+    private boolean pairingOffered;
+    private View pairPrompt;
+    private volatile boolean resumed;
+    private boolean linked;
+    private boolean kbmMode, padDetached;
+    private KbmMapper mappings;
+    private boolean stickFramePosted;
+    private final Runnable stickFrame=()->{
+        stickFramePosted=false;
+        if(kbmMode && mappings!=null) {
+            if(forwardController()) mappings.tick(System.nanoTime());
+            else mappings.release();
+        }
+    };
 
-    private void updateLink() {
-        boolean shouldRun = resumed
-                && surface != null && parsec != null && !isReconnecting && settings != null
-                && settings.physicalController() && DualSenseLink.enabled(this);
-        if (!shouldRun) {
+    private void loadKbm() {
+        if(kbmMode) gamepad.keyboard(null);
+        root.removeCallbacks(stickFrame);
+        stickFramePosted=false;
+        mappings=new KbmMapper(settings.kbmBindings(),new KbmMapper.Output() {
+            public void key(int code,boolean pressed) { sendKey(code,pressed); }
+            public void click(int button,boolean pressed) {
+                if (surface != null) surface.sendKbmButton(button, pressed);
+            }
+            public void scroll(int ticks) {
+                if(parsec!=null)parsec.clientSendMouseWheel(0,ticks);
+            }
+            public void move(int dx,int dy) { if(surface!=null)surface.moveFromStick(dx,dy); }
+            public void requestTick() {
+                if(stickFramePosted)return;
+                stickFramePosted=true;
+                root.postOnAnimation(stickFrame);
+            }
+        });
+        if(kbmMode)gamepad.keyboard(mappings);
+    }
+
+    private void openMappings() {
+        if(settingsOverlay!=null)return;
+        controller.release();
+        gamepad.touch.release();
+        if(dualSense!=null)dualSense.suspendInput(true);
+        settingsOverlay=new KbmPanel(this,settings,this::closeSettings,this::loadKbm);
+        root.addView(settingsOverlay,FrameLayout.LayoutParams.MATCH_PARENT,FrameLayout.LayoutParams.MATCH_PARENT);
+    }
+
+    private void swapInput() {
+        controller.release();
+        if(virtualGamepad!=null)toggleVirtualGamepad();
+        if(!kbmMode && mappings==null)loadKbm();
+        kbmMode=!kbmMode;
+        gamepad.keyboard(kbmMode?mappings:null);
+        if(!kbmMode && padDetached) setPadDetached(false);
+        else {
+            updateLink();
+            buildSessionFab();
+        }
+        Toast.makeText(this,kbmMode?"Keyboard & mouse":"Gamepad mode",Toast.LENGTH_SHORT).show();
+    }
+
+    private void setPadDetached(boolean detached) {
+        controller.release();
+        if(virtualGamepad!=null)toggleVirtualGamepad();
+        padDetached=detached;
+        gamepad.setDetached(detached);
+        if(dualSense!=null)dualSense.disconnectPad(detached);
+        updateLink();
+        buildSessionFab();
+        String message=detached?"Gamepad disconnected":"Gamepad enabled";
+        if(linked && detached) message=dualSense.supportsDisconnect()?"Disconnecting gamepad…":
+                "Input paused. Update PortalDualSense.exe to remove the USB pad.";
+        Toast.makeText(this,message,Toast.LENGTH_SHORT).show();
+    }
+
+    private boolean pausePassthrough() {
+        return !resumed || !hasWindowFocus() || settingsOverlay!=null || menuOpen() || kbmMode || padDetached;
+    }
+
+    boolean linkEnabled() {
+        return resumed && surface != null && parsec != null && settings != null
+                && settings.physicalController() && DualSenseLink.permitted(this,connPeerId);
+    }
+
+    void updateLink() {
+        if (!resumed && !isFinishing() && dualSense!=null) {
+            dualSense.suspendInput(true);
+            return;
+        }
+        if (!linkEnabled()) {
+            if(resumed && surface!=null && parsec!=null && connPeerId!=null && settings!=null
+                    && settings.physicalController() && DualSenseLink.canOffer(this)) {
+                if(!pairingOffered && hasWindowFocus() && !menuOpen() && settingsOverlay==null)offerPairing();
+                return;
+            }
             stopLink();
             return;
         }
         // The Portal shade takes focus without pausing this Activity. Keep
         // the USB device enumerated but never relay input from an overlay.
-        boolean suspended = !hasWindowFocus() || settingsOverlay != null || menuOpen();
+        boolean suspended = pausePassthrough();
         if (dualSense != null) {
             dualSense.suspendInput(suspended);
-        } else if (!suspended) {
-            dualSense = new DualSenseLink(this, false, (up, message, code) -> {
-                if (linked == up) return;
-                if (up && virtualGamepad != null) toggleVirtualGamepad();
-                controller.release();
-                linked = up;
-                gamepad.passthrough(up);
-                Toast.makeText(this, up ? "DualSense connected" : "Using standard gamepad",
-                        Toast.LENGTH_SHORT).show();
-            },this::toggleMicMenu);
+        } else if (hasWindowFocus() && settingsOverlay==null && !menuOpen()) {
+            startLink(suspended);
         }
     }
 
+    private void dismissPairPrompt() {
+        if(pairPrompt!=null)root.removeView(pairPrompt);
+        pairPrompt=null;
+    }
+
+    private void offerPairing() {
+        pairingOffered=true;
+        dualSense=new DualSenseLink(this,true,(up,message,code)->{
+            if(code!=null) {
+                if(!resumed || !hasWindowFocus() || menuOpen() || settingsOverlay!=null) {stopLink();return;}
+                showPairPrompt(code);
+            } else if("Paired".equals(message)) {
+                stopLink();
+                updateLink();
+            } else if(pairPrompt!=null) stopLink();
+        },null,connPeerId);
+    }
+
+    // Leave the streamed PC visible so the two codes can be compared.
+    void showPairPrompt(String code) {
+        dismissPairPrompt();
+        LinearLayout prompt=new LinearLayout(this);
+        prompt.setGravity(Gravity.CENTER_VERTICAL);
+        prompt.setBackground(ConsoleUi.panel(this));
+        prompt.setClickable(true);
+        int margin=ConsoleUi.dp(this,14);
+        prompt.setPadding(margin,margin,margin,margin);
+        TextView label=ConsoleUi.text(this,"Pair this PC?   "+code,18,ConsoleUi.WHITE);
+        prompt.addView(label,-2,-2);
+        TextView cancel=ConsoleUi.pill(this,"Cancel",this::stopLink);
+        cancel.setBackground(ConsoleUi.states(this,0x22ffffff,25));
+        cancel.setTextColor(ConsoleUi.WHITE);
+        TextView yes=ConsoleUi.pill(this,"Codes match",()->{
+            if(dualSense!=null)dualSense.confirm();
+            dismissPairPrompt();
+        });
+        for(TextView button:new TextView[]{cancel,yes}) {
+            LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-2,ConsoleUi.dp(this,44));
+            params.leftMargin=margin;
+            button.setPadding(margin,0,margin,0);
+            prompt.addView(button,params);
+        }
+        FrameLayout.LayoutParams pos=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL);
+        pos.topMargin=margin;
+        pairPrompt=prompt;
+        root.addView(prompt,pos);
+        ConsoleUi.appear(prompt);
+    }
+
+    void startLink(boolean suspended) {
+        dualSense = new DualSenseLink(this, false, (up, message, code) -> {
+            if(up && message.equals("Game library updated")) {
+                launchSelected();
+                return;
+            }
+            if(up && (message.equals("Launch requested") || message.equals("Could not launch this game"))) {
+                if(launchSent!=null && message.equals("Launch requested"))
+                    HomeLibrary.launched(this,connPeerId,launchSent);
+                launchSent=null;
+                healthHandler.removeCallbacks(launchTimeout);
+                Toast.makeText(this,message,Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (linked == up) {
+                if(up && padDetached && message.equals("Gamepad disconnected on PC"))
+                    Toast.makeText(this,message,Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (up && virtualGamepad != null) toggleVirtualGamepad();
+            controller.release();
+            linked = up;
+            gamepad.passthrough(up);
+            if(!kbmMode && !padDetached) Toast.makeText(this, up ? "DualSense connected" : "Using standard gamepad",
+                    Toast.LENGTH_SHORT).show();
+        },this::toggleMicMenu,connPeerId);
+        dualSense.suspendInput(suspended);
+        dualSense.disconnectPad(padDetached);
+    }
+
     private void stopLink() {
+        dismissPairPrompt();
         if (dualSense != null) dualSense.close();
         dualSense = null;
         if (linked) {
@@ -170,6 +345,12 @@ public class ParsecActivity extends Activity {
 
     @Override public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
+        if (focus && surface!=null) surface.recoverVideo();
+        if(!focus) {
+            controller.release();
+            if(virtualGamepad!=null)virtualGamepad.releaseTouches();
+            gamepad.touch.release();
+        }
         updateLink();
     }
 
@@ -187,40 +368,42 @@ public class ParsecActivity extends Activity {
     });
     private final GamepadInputHandler controller = new GamepadInputHandler(gamepad.physical);
 
-    // ----- IO pump: cursor-mode, rumble, clipboard, stats (100ms tick) -----
+    // ----- IO pump: cursor-mode, clipboard, stats (100ms tick) -----
     private android.os.Handler ioHandler;
     private final Runnable ioPump = this::tickIoPump;
     private static final long IO_PUMP_INTERVAL_MS = 100L;
     private android.os.Vibrator vibrator;
     private android.content.ClipboardManager clipboard;
     /** Stats HUD (latency / FPS), shown when Settings → Show Performance Stats. */
-    private TextView statsView;
+    private PerformanceHud statsView;
+    private volatile boolean forcedSoftware;
+    private final float[] metrics=new float[4];
+    private final long[] sound=new long[10];
     private long lastFrameSnapshot = 0L;
     private long lastFpsSampleMs = 0L;
     private int currentFps = 0;
     private long ioTickCount = 0L;
-    private long lastReportMs, lastReportFrames;
     /** Tracks the last relative-mode value pushed to the surface so we only
      *  toggle the cursor view / mode on an actual change. */
     private boolean lastRelativeMode = false;
 
     // ----- Auto-reconnect watchdog -----
-    /** Looper handler that runs the health check on the main thread. */
-    private android.os.Handler healthHandler;
+    private final Handler healthHandler = new Handler(Looper.getMainLooper());
     private final Runnable healthCheck = this::tickHealthCheck;
-    /** True while we're in the middle of a reconnect handshake; suppresses
-     *  re-entry from the watchdog. */
-    private boolean isReconnecting = false;
-    /** Consecutive ticks where networkFailure was reported. We require two
-     *  in a row to avoid bouncing on a one-off blip. */
-    private int consecutiveFailureTicks = 0;
-    /** Backoff after a failed reconnect — keeps doubling until success or
-     *  cap. Reset to base on success. */
-    private long reconnectBackoffMs = 0L;
+    private int consecutiveFailureTicks;
+    private final VideoWatchdog videoWatchdog = new VideoWatchdog();
+
+    // The worker owns each new client until clientConnect returns. Only a
+    // successful foreground connection becomes visible to input and rendering.
+    private final ExecutorService connector = Executors.newSingleThreadExecutor();
+    private final Runnable connectionStep = this::advanceConnection;
+    private ConnectionPolicy connection;
+    private boolean connecting, retiring;
+    private static final long RETIRE_TIMEOUT_MS = 2000;
+    private Parsec pendingClient;
+    private long approvalDeadline;
     private static final long HEALTH_CHECK_INTERVAL_MS = 2500L;
     private static final long INITIAL_CHECK_DELAY_MS   = 5000L;
-    private static final long RECONNECT_BACKOFF_BASE_MS = 2000L;
-    private static final long RECONNECT_BACKOFF_MAX_MS  = 15000L;
     private static final int  FAILURE_TICKS_TO_RECONNECT = 2;
 
     @Override
@@ -289,59 +472,58 @@ public class ParsecActivity extends Activity {
         }
         connSessionId = sessionId;
         connPeerId = peerId;
-
-        parsec = new Parsec();
-        parsec.setLogCallback();
-        parsec.init();
-        int e = connectWithConfig(parsec, sessionId, peerId);
-        // If the first attempt fails (very common when reconnecting to a host
-        // we just disconnected from — Parsec's relay holds the stale session
-        // warm on the host for ~1-2s), schedule up to 3 deferred retries with
-        // 1500ms spacing. Retries happen off the main thread to avoid ANR.
-        if (e != parsec.PARSEC_OK) {
-            scheduleConnectRetry(1);
-            return;
+        if(savedInstanceState==null && HomeLibrary.bound(this,peerId)) {
+            String selected=getIntent().getStringExtra(HostListActivity.EXTRA_GAME);
+            if(HomeLibrary.valid(selected) || HomeLibrary.BIG.equals(selected)) launchPending=selected;
         }
-        if (e == parsec.PARSEC_OK) {
-            statusView.setVisibility(View.GONE);
-            // renderInit starts polling before the first onResume. Pick the
-            // wired output first so the first packet doesn't open a second route.
-            playback = new PortalPlayback(this);
-            surface = new ClientGLSurface(this);
-            surface.setParsec(parsec);
-            applySettingsToSurface();
-            surface.setTrackpadListener((x, y, visible) -> {
-                if (cursorView == null) return;
-                if (!visible) { cursorView.setVisibility(View.GONE); return; }
-                int size = cursorView.getWidth();
-                if (size == 0) size = cursorSizePx();
-                cursorView.setTranslationX(x - size / 2f);
-                cursorView.setTranslationY(y - size / 2f);
-                cursorView.setVisibility(View.VISIBLE);
-            });
-            root.addView(surface, 0, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            surface.renderInit();
-            buildMouseButtonRow();
-            buildKeyboardCapture();
-            buildKeyboardButton();
-            buildImeAccessoryBar();
-            if (DEBUG_GRID) {
-                root.post(() -> {
-                    debugGrid = DebugGrid.install(this, root, DEBUG_TILE_PX, DEBUG_GAP_PX);
-                });
-            } else if (STEALTH_GRID) {
-                root.post(() -> {
-                    // 4 invisible corner anchors keep the SurfaceView routed
-                    // through the window compositor so overlay views render on top.
-                    debugGrid = DebugGrid.installCornerAnchors(this, root);
-                });
-            }
-            startHealthWatchdog();
-            startIoPump();
+        getIntent().removeExtra(HostListActivity.EXTRA_GAME);
+
+        connection = new ConnectionPolicy(false); // onResume starts the first attempt
+    }
+
+    private void buildStreamView() {
+        surface = new ClientGLSurface(this);
+        surface.setParsec(parsec);
+        applySettingsToSurface();
+        surface.setTrackpadListener((x, y, visible) -> {
+            if (cursorView == null) return;
+            if (!visible) { cursorView.setVisibility(View.GONE); return; }
+            int size = cursorView.getWidth();
+            if (size == 0) size = cursorSizePx();
+            cursorView.setTranslationX(x - size / 2f);
+            cursorView.setTranslationY(y - size / 2f);
+            cursorView.setVisibility(View.VISIBLE);
+        });
+        root.addView(surface, 0, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        surface.renderInit();
+        buildMouseButtonRow();
+        buildKeyboardCapture();
+        buildKeyboardButton();
+        buildImeAccessoryBar();
+        if (DEBUG_GRID) {
+            root.post(() -> debugGrid = DebugGrid.install(this, root, DEBUG_TILE_PX, DEBUG_GAP_PX));
+        } else if (STEALTH_GRID) {
+            root.post(() -> debugGrid = DebugGrid.installCornerAnchors(this, root));
+        }
+    }
+
+    private String launchPending,launchSent;
+    private final Runnable launchTimeout=()->{
+        if(launchPending==null && launchSent==null)return;
+        launchPending=launchSent=null;
+        Toast.makeText(this,"No launch confirmation. Check Companion on the PC.",Toast.LENGTH_LONG).show();
+    };
+    private void launchSelected() {
+        if(launchPending==null || dualSense==null || !resumed || parsec==null)return;
+        String key=launchPending;
+        launchPending=null; // never replay on a repeated catalog or reconnect
+        HostExtras.Catalog live=dualSense.extras.catalog;
+        if(live!=null && HomeLibrary.bound(this,connPeerId) && dualSense.extras.request(live,live.find(key))) {
+            launchSent=key;
         } else {
-            statusView.setText("clientConnect failed (code " + e + ")");
-            Toast.makeText(this, "Connect failed: " + e, Toast.LENGTH_LONG).show();
+            healthHandler.removeCallbacks(launchTimeout);
+            Toast.makeText(this,"This game is no longer shared. Connected to Desktop.",Toast.LENGTH_LONG).show();
         }
     }
 
@@ -351,6 +533,11 @@ public class ParsecActivity extends Activity {
         items.add(new SessionFab.Item(R.drawable.ic_console_eye,uiHidden?"Show UI":"Hide UI", ()->{
             if(uiHidden)revealSessionUi(); else hideSessionUi();
         }));
+        items.add(new SessionFab.Item(kbmMode?R.drawable.ic_console_pad:R.drawable.ic_keyboard,
+                kbmMode?"Swap to gamepad":"Swap to KBM",this::swapInput));
+        items.add(new SessionFab.Item(R.drawable.ic_console_sliders,"KBM mappings",this::openMappings));
+        items.add(new SessionFab.Item(R.drawable.ic_console_pad,
+                padDetached?"Reconnect gamepad":"Disconnect gamepad",()->setPadDetached(!padDetached)));
         // Label reflects the CURRENT mode; tapping toggles to the other mode.
         items.add(new SessionFab.Item(R.drawable.ic_console_pointer,
                 settings.isTouchpadMode() ? "Mouse: Touchpad" : "Mouse: Direct",
@@ -364,9 +551,7 @@ public class ParsecActivity extends Activity {
                 }));
         // Ctrl+Alt+Del — buried in the menu so it isn't fired by accident
         items.add(new SessionFab.Item(R.drawable.ic_keyboard,"Ctrl+Alt+Del", this::sendCtrlAltDel));
-        items.add(new SessionFab.Item(R.drawable.ic_console_pad,
-                virtualGamepad != null ? "Hide gamepad" : "Show gamepad",
-                this::toggleVirtualGamepad));
+
         // Zoom is opt-in. When the toggle is OFF, pinch falls through to the
         // regular touch handler so the host receives a normal trackpad-style
         // scroll. Toggle ON to enable view-level pinch/pan without touching
@@ -381,13 +566,14 @@ public class ParsecActivity extends Activity {
         // Push the phone's clipboard to the host (best-effort: depends on the
         // host honoring the user-data clipboard id).
         items.add(new SessionFab.Item(R.drawable.ic_console_paste,"Paste to host", this::sendClipboardToHost));
-        items.add(new SessionFab.Item(R.drawable.ic_refresh,"Reconnect", this::reconnectSession));
-        items.add(new SessionFab.Item(R.drawable.ic_console_power,"Disconnect", true, this::finish));
+        items.add(new SessionFab.Item(R.drawable.ic_refresh,"Reconnect stream", this::reconnectSession));
+        items.add(new SessionFab.Item(R.drawable.ic_console_power,"End stream", true, this::finish));
 
         if (fab == null) fab = new SessionFab(this, root, items);
         else fab.updateItems(items);
         fab.onMenuChange(this::menuChanged);
         fab.setVisible(controlsVisible());
+        if(settingsOverlay!=null)settingsOverlay.bringToFront();
     }
 
     private void buildMouseButtonRow() {
@@ -405,9 +591,7 @@ public class ParsecActivity extends Activity {
             }
             @Override public void onMiddleClick() {
                 if (surface == null) return;
-                // Fire a momentary middle-button press+release on the host.
-                surface.sendButtonExternal(2 /* MOUSE_MIDDLE */, true);
-                surface.sendButtonExternal(2 /* MOUSE_MIDDLE */, false);
+                surface.tapButton(2 /* MOUSE_MIDDLE */);
             }
             @Override public void onRepositioned(float xPx, float yPx) {
                 // User chose this spot — adopt it as the new resting position
@@ -508,6 +692,7 @@ public class ParsecActivity extends Activity {
 
     @Override public void onBackPressed() {
         if (ConsoleUi.Sheet.current(this)!=null) ConsoleUi.Sheet.current(this).dismiss();
+        else if (settingsOverlay instanceof KbmPanel panel) panel.back();
         else if (settingsOverlay != null) closeSettings();
         else if (menuOpen()) fab.hideMenu();
         else if (uiHidden) revealSessionUi();
@@ -640,70 +825,61 @@ public class ParsecActivity extends Activity {
     }
 
     private void tickHealthCheck() {
-        if (isFinishing() || isDestroyed()) return;
-        if (isReconnecting || parsec == null) {
-            scheduleNextHealthCheck();
+        if (!resumed || isFinishing() || isDestroyed() || parsec == null) return;
+        int status = parsec.clientConnectionStatus();
+        if (status == 0) {
+            consecutiveFailureTicks = 0;
+            long now = SystemClock.uptimeMillis();
+            if (!surface.isShown() || !surface.hasWindowFocus()) {
+                videoWatchdog.reset(parsec.renderProgress(), surface.framesRenderedSnapshot(), now);
+            } else if (videoWatchdog.stalled(parsec.renderProgress(), surface.framesRenderedSnapshot(),
+                    parsec.clientGetEncodeLatency(), now)) {
+                reconnectSession();
+                return;
+            }
+        } else if (status == ConnectionPolicy.APPROVAL) {
+            connection = new ConnectionPolicy(true);
+            retireSession(status);
+            return;
+        } else if (!ConnectionPolicy.retryable(status)) {
+            retireSession(status);
+            return;
+        } else if (++consecutiveFailureTicks >= FAILURE_TICKS_TO_RECONNECT) {
+            reconnectSession();
             return;
         }
-        boolean failure;
-        try {
-            failure = parsec.clientHasNetworkFailure();
-        } catch (Throwable t) {
-            failure = true;
-        }
-        if (failure) {
-            consecutiveFailureTicks++;
-            if (consecutiveFailureTicks >= FAILURE_TICKS_TO_RECONNECT) {
-                Log.d("ParsecHealth", "auto-reconnect triggered after "
-                        + consecutiveFailureTicks + " failure ticks");
-                consecutiveFailureTicks = 0;
-                reconnectSession();
-                return; // reconnectSession reschedules
-            }
-        } else {
-            // Healthy — reset both the streak and the backoff.
-            consecutiveFailureTicks = 0;
-            reconnectBackoffMs = 0L;
-        }
-        scheduleNextHealthCheck();
-    }
-
-    private void scheduleNextHealthCheck() {
-        if (healthHandler == null) return;
-        healthHandler.removeCallbacks(healthCheck);
         healthHandler.postDelayed(healthCheck, HEALTH_CHECK_INTERVAL_MS);
     }
 
     private void startHealthWatchdog() {
-        if (healthHandler == null) healthHandler = new android.os.Handler(getMainLooper());
+        consecutiveFailureTicks = 0;
         healthHandler.removeCallbacks(healthCheck);
         healthHandler.postDelayed(healthCheck, INITIAL_CHECK_DELAY_MS);
-        // Reset freeze-detection state on each (re)start so a clean session
-        // can't inherit a stale signal from before.
-        lastFreezeSignal = 0L;
-        freezeUnchangedSamples = 0;
-        healthHandler.removeCallbacks(freezeCheck);
-        healthHandler.postDelayed(freezeCheck, FREEZE_CHECK_INTERVAL_MS);
+        videoWatchdog.reset(parsec.renderProgress(), surface.framesRenderedSnapshot(),
+                SystemClock.uptimeMillis());
     }
 
     private void stopHealthWatchdog() {
-        if (healthHandler != null) {
-            healthHandler.removeCallbacks(healthCheck);
-            healthHandler.removeCallbacks(freezeCheck);
-        }
+        healthHandler.removeCallbacks(healthCheck);
+        healthHandler.removeCallbacks(connectionStep);
     }
 
-    // ===================== IO pump (cursor/rumble/clipboard/stats) =========
+    // ===================== IO pump (cursor/clipboard/stats) =========
 
     private void startIoPump() {
+        if(launchPending!=null) {
+            healthHandler.removeCallbacks(launchTimeout);
+            healthHandler.postDelayed(launchTimeout,20000);
+            if(dualSense!=null && dualSense.extras.catalog!=null) launchSelected();
+        }
         syncStreamWifi();
         updateLink();
+        if (settings.physicalController() && !DualSenseLink.permitted(this,connPeerId)) gamepad.ensureAttached();
         if (ioHandler == null) ioHandler = new android.os.Handler(getMainLooper());
         ioHandler.removeCallbacks(ioPump);
         ioTickCount = 0L;
         lastFpsSampleMs = 0L;
-        lastReportMs = android.os.SystemClock.elapsedRealtime();
-        lastReportFrames = surface == null ? 0 : surface.framesRenderedSnapshot();
+        currentFps=-1;
         if (surface != null) surface.peakGapMs();
         syncStatsHud();
         ioHandler.post(ioPump);
@@ -720,11 +896,16 @@ public class ParsecActivity extends Activity {
     }
 
     /** Fires every 100ms while connected. Consumes the C-side event state the
-     *  GL render thread accumulates (cursor pointer-lock mode, rumble, host
+     *  event reader accumulates (cursor pointer-lock mode and host
      *  clipboard) and refreshes the stats HUD. */
     private void tickIoPump() {
         if (isFinishing() || isDestroyed() || parsec == null) return;
         ioTickCount++;
+        if (ioTickCount%20==0 && surface!=null &&
+                android.util.Log.isLoggable("PortalTiming",android.util.Log.DEBUG)) {
+            android.util.Log.d("PortalTiming","video ms="+android.os.SystemClock.uptimeMillis()+
+                    " "+surface.timingSummary()+" errors="+parsec.renderErrors());
+        }
 
         // --- Relative (pointer-lock) cursor mode ---
         boolean rel;
@@ -737,16 +918,6 @@ public class ParsecActivity extends Activity {
             if (rel && cursorView != null) cursorView.setVisibility(View.GONE);
         }
 
-        // --- Controller rumble (host -> client) ---
-        try {
-            int r = parsec.clientPollRumble();
-            if (r >= 0) {
-                int big = (r >> 8) & 0xFF;
-                int small = r & 0xFF;
-                triggerRumble(big, small);
-            }
-        } catch (Throwable ignored) {}
-
         // --- Host clipboard -> Android clipboard (experimental) ---
         try {
             String clip = parsec.clientPollClipboard();
@@ -755,20 +926,6 @@ public class ParsecActivity extends Activity {
                         android.content.ClipData.newPlainText("Parsec", clip));
             }
         } catch (Throwable ignored) {}
-
-        // Numeric timings only. Never log SDK messages, peer IDs or payloads.
-        if (surface != null && ioTickCount % 50 == 0) {
-            long now = android.os.SystemClock.elapsedRealtime();
-            long fresh = surface.framesRenderedSnapshot();
-            Log.d("PortalTiming", String.format(java.util.Locale.US,
-                    "fps=%.1f ping=%.1f dec=%.1f enc=%.1f sw=%b paced=%b wifi=%b %s",
-                    (fresh - lastReportFrames) * 1000.0 / Math.max(1, now - lastReportMs),
-                    parsec.clientGetNetworkLatency(), parsec.clientGetDecodeLatency(),
-                    parsec.clientGetEncodeLatency(), parsec.clientDecoderFellBack(), settings.lowLatency(), streamWifi.held(),
-                    surface.timingSummary()));
-            lastReportFrames = fresh;
-            lastReportMs = now;
-        }
 
         // --- Stats HUD (refresh ~2x/sec) ---
         if (statsView != null && statsView.getVisibility() == View.VISIBLE
@@ -779,12 +936,25 @@ public class ParsecActivity extends Activity {
         if (ioHandler != null) ioHandler.postDelayed(ioPump, IO_PUMP_INTERVAL_MS);
     }
 
+    void consumeRumble() {
+        if (parsec==null || !resumed) return;
+        // --- Controller rumble (host -> client) ---
+        try {
+            int r = parsec.clientPollRumble();
+            if (r >= 0) {
+                int big = (r >> 8) & 0xFF;
+                int small = r & 0xFF;
+                triggerRumble(big, small);
+            }
+        } catch (Throwable ignored) {}
+    }
+
     /** Vibrate to mirror a gamepad rumble. Scales the larger of the two motor
      *  values into a short device vibration. */
     private void triggerRumble(int big, int small) {
         if (vibrator == null || !vibrator.hasVibrator()) return;
         int amp = Math.max(big, small);
-        if (amp <= 0) return;
+        if (amp <= 0) { vibrator.cancel(); return; }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 vibrator.vibrate(android.os.VibrationEffect.createOneShot(
@@ -796,12 +966,10 @@ public class ParsecActivity extends Activity {
     }
 
     private void buildStatsView() {
-        statsView = new TextView(this);
-        statsView.setTextColor(0xFFB9F6CA);
+        statsView = new PerformanceHud(this);
+        statsView.setTextColor(ConsoleUi.WHITE);
         statsView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         statsView.setTypeface(Typeface.MONOSPACE);
-        statsView.setBackgroundColor(0x99000000);
-        statsView.setPadding(dp(8), dp(4), dp(8), dp(4));
         statsView.setVisibility(View.GONE);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -815,7 +983,14 @@ public class ParsecActivity extends Activity {
      *  when the settings panel closes. */
     private void syncStatsHud() {
         if (statsView == null) return;
-        statsView.setVisibility(!uiHidden && settings.showStats() ? View.VISIBLE : View.GONE);
+        boolean visible=!uiHidden && settings.showStats();
+        boolean detailed=visible && settings.detailedStats();
+        if (surface!=null) surface.stats.enable(detailed);
+        statsView.mode(detailed);
+        statsView.setVisibility(visible ? View.VISIBLE : View.GONE);
+        lastFpsSampleMs=0;
+        currentFps=-1;
+        if (visible) updateStatsHud();
     }
 
     private void updateStatsHud() {
@@ -831,230 +1006,221 @@ public class ParsecActivity extends Activity {
             lastFrameSnapshot = frames;
             lastFpsSampleMs = now;
         }
-        float dec, net, enc;
-        boolean fellBack;
-        try {
-            dec = parsec.clientGetDecodeLatency();
-            net = parsec.clientGetNetworkLatency();
-            enc = parsec.clientGetEncodeLatency();
-            fellBack = parsec.clientDecoderFellBack();
-        } catch (Throwable t) { return; }
-
-        StringBuilder sb = new StringBuilder();
-        sb.append(String.format(java.util.Locale.US,
-                "%d fps  ping %.0fms\ndec %.1fms  enc %.1fms", currentFps, net, dec, enc));
-        if (surface != null) sb.append("\n").append(surface.rendererName())
-                .append("  Peak gap ").append(surface.peakGapMs()).append(" ms");
-        if (fellBack) sb.append("  [SW decode]");
-        // Inline warnings — colorize red when degraded.
-        boolean warn = net > 80f || dec > 30f || fellBack;
-        statsView.setTextColor(warn ? 0xFFFF8A80 : 0xFFB9F6CA);
-        if (net > 120f) sb.append("\n⚠ high latency");
-        sb.append("\n").append(gamepad.status());
+        boolean measured=parsec.clientMetrics(metrics);
+        float net=metrics[0],enc=metrics[1],dec=metrics[2];
+        boolean fallback=measured && metrics[3]!=0;
+        StringBuilder sb=new StringBuilder(320);
+        sb.append(currentFps<0 ? "—" : currentFps).append(" fresh FPS");
+        if (surface!=null) {
+            sb.append("   ").append(surface.rendererName());
+            if (surface.getDisplay()!=null)
+                sb.append(String.format(java.util.Locale.US,"  %.2f Hz",surface.getDisplay().getRefreshRate()));
+        }
+        if (measured) sb.append(String.format(java.util.Locale.US,
+                "\nRTT %.1f   Encode %.1f   Decode %.1f ms",net,enc,dec));
+        if (fallback) sb.append("  SW fallback");
+        else if (forcedSoftware) sb.append("  SW requested");
+        else if (measured) sb.append("  HW assumed");
+        if (audioDelayMs>0) sb.append("\nAudio delay +").append(audioDelayMs).append(" ms");
+        sb.append('\n').append(gamepad.status());
+        if (surface!=null && settings.detailedStats()) {
+            sb.append('\n').append(surface.stats.detail());
+            sb.append("\nSkipped ").append(surface.skippedFrames())
+                    .append("   Peak render gap ").append(surface.peakGapMs()).append(" ms");
+            if (parsec.clientAudioStats(sound)) {
+                long ready=sound[0]-sound[1];
+                if (ready>=0) sb.append(String.format(java.util.Locale.US,
+                        "\nMixer + ring  %.1f + %.1f ms",ready/48.,sound[2]/48.));
+                if (sound[9]>=0) sb.append("   Head ").append(sound[9]);
+                sb.append("\nUnderruns ").append(sound[3]).append("   Restarts ").append(sound[4])
+                        .append("   Patches ").append(sound[5]);
+                sb.append("\nRetired ").append(sound[6]).append("   Overflow ").append(sound[7]).append(" frames");
+                if (sound[8]!=Long.MIN_VALUE) sb.append("\nOutput drift ≈ ").append(sound[8]).append(" ppm");
+            }
+            sb.append("\nFresh intervals       RTT   ·   0–50 ms");
+            statsView.sample(surface.stats,measured ? net : Float.NaN);
+        }
+        boolean warn=measured && (net>80 || dec>30 || fallback);
+        statsView.setTextColor(warn ? 0xffffada0 : ConsoleUi.WHITE);
         statsView.setText(sb.toString());
     }
 
-    /** Sidecar watchdog that fires every {@link #FREEZE_CHECK_INTERVAL_MS}
-     *  ms and looks at the SDK's reported decode + network latency. If
-     *  neither value changes for {@link #FREEZE_TICKS_TO_RECONNECT}
-     *  consecutive samples the client is treated as frozen and we force a
-     *  reconnect. Complements the existing networkFailure watchdog —
-     *  catches "transport is alive but no fresh frames" hangs that the
-     *  hard-failure flag doesn't trip on. */
-    private long lastFreezeSignal = 0L;
-    private int freezeUnchangedSamples = 0;
-    private static final long FREEZE_CHECK_INTERVAL_MS = 5000L;
-    private static final int FREEZE_TICKS_TO_RECONNECT = 3; // 3 × 5s = 15s
-    private final Runnable freezeCheck = this::tickFreezeCheck;
-
-    private void tickFreezeCheck() {
-        if (isFinishing() || isDestroyed()) return;
-        if (isReconnecting || parsec == null) {
-            scheduleNextFreezeCheck();
-            return;
-        }
-        long signal;
-        try { signal = parsec.clientGetFreezeSignal(); }
-        catch (Throwable t) { signal = 0L; }
-        if (signal != 0L && signal == lastFreezeSignal) {
-            freezeUnchangedSamples++;
-            if (freezeUnchangedSamples >= FREEZE_TICKS_TO_RECONNECT) {
-                Log.d("ParsecHealth", "freeze watchdog tripped — signal stuck at 0x"
-                        + Long.toHexString(signal) + " for "
-                        + (FREEZE_TICKS_TO_RECONNECT * FREEZE_CHECK_INTERVAL_MS / 1000) + "s");
-                freezeUnchangedSamples = 0;
-                reconnectSession();
-                return; // reconnectSession will reschedule
-            }
-        } else {
-            freezeUnchangedSamples = 0;
-            lastFreezeSignal = signal;
-        }
-        scheduleNextFreezeCheck();
-    }
-
-    private void scheduleNextFreezeCheck() {
-        if (healthHandler == null) return;
-        healthHandler.removeCallbacks(freezeCheck);
-        healthHandler.postDelayed(freezeCheck, FREEZE_CHECK_INTERVAL_MS);
-    }
-
-    /** Deferred connect retry — same Parsec instance, schedule another
-     *  clientConnect on a worker thread after a delay so a stale-session
-     *  linger on the host clears before we try again. {@code attempt} is
-     *  1-based for the retry (1 = first retry, 2 = second, etc.). */
-    private void scheduleConnectRetry(final int attempt) {
-        if (attempt > 3) {
-            statusView.setText("Connect failed after retries.");
-            Toast.makeText(this, "Couldn't reach host. Tap a host again to retry.",
-                    Toast.LENGTH_LONG).show();
-            return;
-        }
-        statusView.setText("Connecting… (retry " + attempt + ")");
-        new android.os.Handler(getMainLooper()).postDelayed(() -> {
-            if (isFinishing() || isDestroyed() || parsec == null) return;
-            new Thread(() -> {
-                final int rc = connectWithConfig(parsec, connSessionId, connPeerId);
-                runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    if (rc == parsec.PARSEC_OK) {
-                        setupAfterConnect();
-                    } else {
-                        Log.d("ParsecConnect", "retry " + attempt
-                                + " rc=" + rc + " — scheduling next");
-                        scheduleConnectRetry(attempt + 1);
-                    }
-                });
-            }, "ParsecConnectRetry").start();
-        }, 1500L);
-    }
-
-    /** Builds the surface + overlays after a successful clientConnect.
-     *  Extracted so both the initial path in {@code onCreate} and the
-     *  deferred retry path can share it. */
-    private void setupAfterConnect() {
-        statusView.setVisibility(View.GONE);
-        surface = new ClientGLSurface(this);
-        surface.setParsec(parsec);
-        applySettingsToSurface();
-        surface.setTrackpadListener((x, y, visible) -> {
-            if (cursorView == null) return;
-            if (!visible) { cursorView.setVisibility(View.GONE); return; }
-            int size = cursorView.getWidth();
-            if (size == 0) size = cursorSizePx();
-            cursorView.setTranslationX(x - size / 2f);
-            cursorView.setTranslationY(y - size / 2f);
-            cursorView.setVisibility(View.VISIBLE);
-        });
-        root.addView(surface, 0, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        surface.renderInit();
-        if (!resumed) surface.onPause();
-        buildMouseButtonRow();
-        buildKeyboardCapture();
-        buildKeyboardButton();
-        buildImeAccessoryBar();
-        if (STEALTH_GRID) {
-            root.post(() -> debugGrid = DebugGrid.installCornerAnchors(this, root));
-        }
-        startHealthWatchdog();
-        startIoPump();
-    }
-
-    /** Tear down the current Parsec session and reconnect using the cached
-     *  sessionId / peerId. Lets the user recover from "session died while
-     *  backgrounded / network dropped" without going back to the host list. */
     private void reconnectSession() {
+        if (!resumed || retiring || isFinishing() || isDestroyed() || connection != null) return;
         if (connSessionId == null || connPeerId == null) {
             Toast.makeText(this, "No saved connection to reconnect.", Toast.LENGTH_SHORT).show();
             return;
         }
-        if (isReconnecting) return;
-        isReconnecting = true;
-        streamWifi.release();
-        stopLink();
-        statusView.setText("Reconnecting…");
-        statusView.setVisibility(View.VISIBLE);
+        connection = new ConnectionPolicy(true);
+        if (parsec != null) retireSession(0);
+        else advanceConnection();
+    }
 
-        // KEEP THE GL SURFACE ALIVE across reconnects. Tearing it down and
-        // recreating it forces a new EGL context, and the Parsec SDK's cached
-        // GL handles from the previous context become invalid → segfault.
-        // We just detach the dead Parsec instance from the surface, dispose
-        // it on a worker, then hand the freshly-connected Parsec back to the
-        // same surface.
-        if (surface != null) surface.setParsec(null);
-        gamepad.disconnect();
+    // The UI stops using the old client immediately. A late completion still
+    // owns it, even if the user has since left the activity.
+    private void retireSession(int status) {
+        retiring = true;
+        stopHealthWatchdog();
+        stopIoPump();
+        // A client rebuild during automatic recovery still belongs to this
+        // session. Close the transport without an end signal for this case.
+        if(status==0 && !isFinishing() && !isDestroyed() && connection!=null && dualSense!=null)
+            dualSense.allowReconnect();
+        stopLink();
         controller.release();
-        final Parsec dying = parsec;
-        parsec = null;
+        gamepad.disconnect();
         heldButtonCount = 0;
         if (imeBar != null) imeBar.clearLatchedModifiers();
-
-        new Thread(() -> {
-            if (dying != null) {
-                try { dying.clientDestroy(); } catch (Throwable ignored) {}
-                try { dying.destroy(); } catch (Throwable ignored) {}
+        Parsec old = parsec;
+        parsec = null;
+        if (resumed) connectionStatus("Stopping previous stream…");
+        surface.retireClient(connector, RETIRE_TIMEOUT_MS, () -> {
+            if (!isDestroyed() && !isFinishing()) {
+                connectionStatus("Waiting for video to stop. End stream to cancel recovery.");
             }
-            final Parsec p = new Parsec();
-            p.setLogCallback();
-            p.init();
-            final int rc = connectWithConfig(p, connSessionId, connPeerId);
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) {
-                    p.clientDestroy();
-                    p.destroy();
+        }, () -> {
+            retiring = false;
+            if (isDestroyed() || isFinishing()) {
+                dispose(old);
+                if (isDestroyed()) {
+                    surface.shutdown();
+                    connector.shutdown();
+                }
+                return;
+            }
+            if (status == ConnectionPolicy.APPROVAL) {
+                awaitApproval(old);
+            } else {
+                dispose(old);
+                if (status != 0) showFailure(status);
+                else advanceConnection();
+            }
+        });
+    }
+
+    private void dispose(Parsec client) {
+        connector.execute(() -> {
+            try { client.clientDestroy(); }
+            finally { client.destroy(); }
+        });
+    }
+
+    private boolean online() {
+        ConnectivityManager manager = getSystemService(ConnectivityManager.class);
+        return manager == null || manager.getActiveNetwork() != null;
+    }
+
+    private void connectionStatus(String text) {
+        statusView.setText(text);
+        statusView.setVisibility(View.VISIBLE);
+    }
+
+    private void showFailure(int status) {
+        connection = null;
+        connectionStatus(ConnectionPolicy.message(status) + ". Use Reconnect stream to try again.");
+    }
+
+    private void advanceConnection() {
+        if (!resumed || retiring || isFinishing() || isDestroyed() || connection == null || connecting) return;
+        if (pendingClient != null) {
+            Parsec client = pendingClient;
+            pendingClient = null;
+            int status = client.clientConnectionStatus();
+            if (status == ConnectionPolicy.APPROVAL) {
+                if (SystemClock.elapsedRealtime() >= approvalDeadline) {
+                    dispose(client);
+                    showFailure(status);
+                } else {
+                    pendingClient = client;
+                    healthHandler.postDelayed(connectionStep, 500);
+                }
+                return;
+            }
+            completeAttempt(client, status);
+            return;
+        }
+        if (!online()) {
+            connectionStatus("Waiting for network…");
+            healthHandler.postDelayed(connectionStep, 1000);
+            return;
+        }
+        connecting = true;
+        connectionStatus(surface == null ? "Connecting…" : "Reconnecting…");
+        connector.execute(() -> {
+            // Teardown of the previous client may have kept this task queued.
+            if (!resumed) {
+                healthHandler.post(() -> {
+                    connecting = false;
+                    if (isDestroyed()) connector.shutdown();
+                    else advanceConnection();
+                });
+                return;
+            }
+            Parsec client = new Parsec();
+            client.setLogCallback();
+            client.init();
+            int status = connectWithConfig(client, connSessionId, connPeerId);
+            healthHandler.post(() -> {
+                connecting = false;
+                if (isDestroyed() || isFinishing()) {
+                    dispose(client);
+                    if (isDestroyed()) connector.shutdown();
                     return;
                 }
-                isReconnecting = false;
-                if (rc != 0) {
-                    // Failed — bump backoff and schedule another attempt.
-                    long next = Math.max(reconnectBackoffMs * 2,
-                            RECONNECT_BACKOFF_BASE_MS);
-                    reconnectBackoffMs = Math.min(next, RECONNECT_BACKOFF_MAX_MS);
-                    statusView.setText("Reconnect failed (code " + rc + ") — retrying in "
-                            + (reconnectBackoffMs / 1000) + "s");
-                    try { p.clientDestroy(); } catch (Throwable ignored) {}
-                    try { p.destroy(); } catch (Throwable ignored) {}
-                    if (healthHandler != null) {
-                        healthHandler.removeCallbacks(healthCheck);
-                        healthHandler.postDelayed(this::reconnectSession, reconnectBackoffMs);
-                    }
-                    return;
-                }
-                // Success — attach the new Parsec to the existing GL surface
-                // and push current dimensions so the host frame fits the
-                // viewport without waiting for an onSurfaceChanged.
-                reconnectBackoffMs = 0L;
-                consecutiveFailureTicks = 0;
-                parsec = p;
-                if (surface == null) {
-                    // Defensive: rebuild the surface only if it's truly gone
-                    // (e.g. shutdown raced an early activity teardown).
-                    surface = new ClientGLSurface(this);
-                    surface.setTrackpadListener((x, y, visible) -> {
-                        if (cursorView == null) return;
-                        if (!visible) { cursorView.setVisibility(View.GONE); return; }
-                        int size = cursorView.getWidth();
-                        if (size == 0) size = cursorSizePx();
-                        cursorView.setTranslationX(x - size / 2f);
-                        cursorView.setTranslationY(y - size / 2f);
-                        cursorView.setVisibility(View.VISIBLE);
-                    });
-                    root.addView(surface, 0, new FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-                    surface.renderInit();
-                }
-                surface.setParsec(parsec);
-                if (!resumed) surface.onPause();
-                applySettingsToSurface();
-                int w = root.getWidth();
-                int h = root.getHeight();
-                if (w > 0 && h > 0) parsec.clientSetDimensions(w, h);
-                statusView.setVisibility(View.GONE);
-                scheduleNextHealthCheck();
-                startIoPump();
+                completeAttempt(client, status);
             });
-        }, "ParsecReconnect").start();
+        });
+    }
+
+    private void awaitApproval(Parsec client) {
+        pendingClient = client;
+        approvalDeadline = SystemClock.elapsedRealtime() + ConnectionPolicy.APPROVAL_TIMEOUT_MS;
+        connectionStatus("Waiting for host approval…");
+        if (resumed) healthHandler.postDelayed(connectionStep, 500);
+    }
+
+    private void completeAttempt(Parsec client, int status) {
+        if (status == ConnectionPolicy.APPROVAL) {
+            awaitApproval(client);
+            return;
+        }
+        if (status != 0) {
+            dispose(client);
+            long delay = connection.nextDelay(status, online());
+            if (delay == ConnectionPolicy.STOP) {
+                showFailure(status);
+            } else if (resumed) {
+                connectionStatus("Connection interrupted. Retrying…");
+                healthHandler.postDelayed(connectionStep, delay);
+            }
+            return;
+        }
+        if (!resumed) {
+            // Recheck the result on resume before starting any pumps.
+            pendingClient = client;
+            approvalDeadline = SystemClock.elapsedRealtime() + ConnectionPolicy.APPROVAL_TIMEOUT_MS;
+            return;
+        }
+        connection = null;
+        parsec = client;
+        setAudioDelayMs(audioDelayMs);
+        if (surface == null) {
+            buildStreamView();
+        } else {
+            surface.setParsec(parsec);
+            applySettingsToSurface();
+            int w = root.getWidth(), h = root.getHeight();
+            if (w > 0 && h > 0) parsec.clientSetDimensions(w, h);
+        }
+        statusView.setVisibility(View.GONE);
+        startHealthWatchdog();
+        startIoPump();
+    }
+
+    boolean touchPadVisible() { return virtualGamepad!=null; }
+    boolean canUseTouchPad() { return !linked && !padDetached && !kbmMode; }
+    void showTouchPad(boolean show) {
+        if (show!=touchPadVisible() && (!show || canUseTouchPad())) toggleVirtualGamepad();
     }
 
     private void toggleVirtualGamepad() {
@@ -1077,8 +1243,8 @@ public class ParsecActivity extends Activity {
     }
 
     private boolean forwardController() {
-        return parsec != null && surface != null && settingsOverlay == null
-                && settings != null && settings.physicalController();
+        return resumed && hasWindowFocus() && !menuOpen() && parsec != null && surface != null
+                && settingsOverlay == null && settings != null && (kbmMode || settings.physicalController());
     }
 
     @Override
@@ -1092,14 +1258,25 @@ public class ParsecActivity extends Activity {
         }
         if(menuOpen() && fab.handleMenuKey(event))return true;
         if(ConsoleUi.Sheet.handle(this,event))return true;
-        if(settingsKey!=0 && event.getKeyCode()==settingsKey && event.getAction()==KeyEvent.ACTION_UP) {
-            settingsKey=0; return true;
+        // A Cross/Circle press can close the overlay on key-down. Keep its
+        // repeats and release out of the stream even after the overlay is gone.
+        if(settingsKey!=0 && event.getKeyCode()==settingsKey) {
+            if(event.getAction()==KeyEvent.ACTION_UP) {
+                settingsKey=0;
+                return true;
+            }
+            if(event.getRepeatCount()>0)return true;
+            settingsKey=0;
         }
+        if(settingsOverlay instanceof KbmPanel panel && panel.captureKey(event))return true;
         if (settingsOverlay!=null && (event.getKeyCode()==KeyEvent.KEYCODE_BUTTON_B
                 || event.getKeyCode()==KeyEvent.KEYCODE_BUTTON_A)) {
             if(event.getAction()==KeyEvent.ACTION_DOWN && event.getRepeatCount()==0) {
                 settingsKey=event.getKeyCode();
-                if(event.getKeyCode()==KeyEvent.KEYCODE_BUTTON_B) closeSettings();
+                if(event.getKeyCode()==KeyEvent.KEYCODE_BUTTON_B) {
+                    if(settingsOverlay instanceof KbmPanel panel)panel.back();
+                    else closeSettings();
+                }
                 else if(getCurrentFocus()!=null) getCurrentFocus().performClick();
             }
             return true;
@@ -1119,6 +1296,7 @@ public class ParsecActivity extends Activity {
             menuAxis=dir;
             return true;
         }
+        if(settingsOverlay instanceof KbmPanel panel && panel.captureMotion(ev))return true;
         // Forward physical gamepad stick / trigger axis updates.
         if (forwardController() && controller.handleMotionEvent(ev)) return true;
         return super.dispatchGenericMotionEvent(ev);
@@ -1443,8 +1621,10 @@ public class ParsecActivity extends Activity {
      *  (software-decode + requested host resolution/refresh) are applied
      *  consistently on the initial connect, retries, and reconnects. */
     private int connectWithConfig(Parsec p, String sessionId, String peerId) {
+        int decoder=settings.decoderSoftwareFlag();
+        forcedSoftware=decoder!=0;
         return p.clientConnect(sessionId, peerId,
-                settings.decoderSoftwareFlag(),
+                decoder,
                 settings.configResolutionX(),
                 settings.configResolutionY(),
                 settings.configRefreshRate());
@@ -1486,9 +1666,12 @@ public class ParsecActivity extends Activity {
 
     private void closeSettings() {
         if (settingsOverlay != null) {
+            boolean editing=settingsOverlay instanceof KbmPanel;
             root.removeView(settingsOverlay);
             settingsOverlay = null;
+            if (surface!=null) surface.recoverVideo();
             updateLink();
+            if(editing)return;
             applySettingsToSurface();
             syncStatsHud(); // user may have toggled Show Performance Stats
         }
@@ -1695,17 +1878,28 @@ public class ParsecActivity extends Activity {
         resumed = false;
         if(menuOpen())fab.hideMenu();
         if (playback != null) { playback.close(); playback = null; }
-        stopLink();
+        if(isFinishing() || pairPrompt!=null)stopLink();
+        else if(dualSense!=null)dualSense.suspendInput(true);
         if (surface != null) surface.onPause();
+        heldButtonCount = 0;
         // Release any held physical-gamepad inputs so the host doesn't see a
         // stuck button while we're backgrounded.
-        gamepad.disconnect();
+        gamepad.neutral();
         controller.stop();
         // Pause the watchdog while backgrounded; checking a dead session over
         // and over while the OS has the network paused is pointless.
         stopHealthWatchdog();
         stopIoPump();
         super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        healthHandler.removeCallbacks(launchTimeout);
+        launchPending=launchSent=null;
+        stopLink();
+        gamepad.disconnect();
+        super.onStop();
     }
 
     @Override
@@ -1716,24 +1910,31 @@ public class ParsecActivity extends Activity {
         controller.start(this);
         if (surface != null) surface.onResume();
         applyImmersive();
-        // Resume the watchdog. If we came back from background and the session
-        // died, the first health tick (5s after resume) will catch it and
-        // auto-reconnect within ~2 ticks.
-        if (parsec != null) { startHealthWatchdog(); startIoPump(); }
+        if (parsec != null) {
+            startHealthWatchdog();
+            startIoPump();
+        } else {
+            advanceConnection();
+        }
     }
 
     @Override
     protected void onDestroy() {
+        resumed = false;
         if (unregisterMenu != null) unregisterMenu.run();
         if (unregisterReveal != null) unregisterReveal.run();
         stopHealthWatchdog();
         stopIoPump();
-        if (surface != null) surface.shutdown();
-        if (parsec != null) {
-            parsec.clientDestroy();
-            parsec.destroy();
-            parsec = null;
-        }
+        controller.release();
+        root.removeCallbacks(stickFrame);
+        if (parsec != null) retireSession(0);
+        if (!retiring && surface != null) surface.shutdown();
+        if (pendingClient != null) dispose(pendingClient);
+        pendingClient = null;
+        connection = null;
+        // A connect already inside the SDK owns its handle until it returns.
+        // Its completion will enqueue cleanup and shut down the worker.
+        if (!connecting && !retiring) connector.shutdown();
         super.onDestroy();
     }
 }

@@ -20,6 +20,7 @@ import static android.opengl.EGL14.*;
 /** One GL thread owns the context, SDK rendering and all window transitions.
  * Keep the context while the Android window is being replaced. */
 final class PortalEglView extends SurfaceView implements SurfaceHolder.Callback {
+    static { System.loadLibrary("parsec-bindings"); }
     interface Client {
         void resize(int w,int h);
         boolean draw(DisplayPacer timing);
@@ -28,6 +29,28 @@ final class PortalEglView extends SurfaceView implements SurfaceHolder.Callback 
     }
 
     private final Client client;
+    private final StreamTiming stats;
+    private final boolean advanced;
+    private final boolean portalQueue;
+    private final long[] sample=new long[5];
+    private long expected, deadline;
+    private volatile boolean timed;
+    private Timeline timeline;
+    private static native boolean enableTiming();
+    private static native int swapTimed(long expected,long period,long[] sample);
+
+    // Keep API 33 symbols out of pre-33 callback signatures. FrameData is
+    // valid only inside onVsync. Store scalar times on the owning thread.
+    @androidx.annotation.RequiresApi(33)
+    private final class Timeline implements Choreographer.VsyncCallback {
+        @Override public void onVsync(Choreographer.FrameData data) {
+            Choreographer.FrameTimeline preferred=data.getPreferredFrameTimeline();
+            plan(data.getFrameTimeNanos(),preferred.getDeadlineNanos(),
+                    preferred.getExpectedPresentationTimeNanos());
+        }
+        void post() { clock.postVsyncCallback(this); }
+        void remove() { clock.removeVsyncCallback(this); }
+    }
     private final HandlerThread thread=new HandlerThread("PortalEGL",Process.THREAD_PRIORITY_DISPLAY);
     private final Handler worker;
     private final Handler main=new Handler(android.os.Looper.getMainLooper());
@@ -39,19 +62,26 @@ final class PortalEglView extends SurfaceView implements SurfaceHolder.Callback 
     private EGLConfig config;
     private boolean active, paced=true, scheduled, force, used, failed;
     private volatile boolean closed;
+    private volatile boolean retiring;
     private long vsync;
     private volatile int phaseUs;
-    private volatile long swaps;
+    private int interval=-1;
+    private volatile long swaps, rearms;
 
-    PortalEglView(Context c,Client client) {
+    PortalEglView(Context c,StreamTiming stats,boolean advanced,Client client) {
         super(c);
         this.client=client;
+        this.stats=stats;
+        this.advanced=advanced;
+        portalQueue=advanced && "bengal_515".equals(android.os.Build.DEVICE);
         thread.start();
         worker=new Handler(thread.getLooper());
         getHolder().addCallback(this);
     }
 
-    String summary() { return "EGL phaseUs="+phaseUs+" swaps="+swaps; }
+    boolean timingActive() { return timed; }
+    String summary() { return "EGL timing="+timed+" phaseUs="+phaseUs+" swaps="+swaps
+            +" advances="+timing.gapAdvances()+" rearms="+rearms; }
 
     @Override public void surfaceCreated(SurfaceHolder holder) {}
     @Override public void surfaceChanged(SurfaceHolder holder,int format,int width,int height) {
@@ -69,14 +99,23 @@ final class PortalEglView extends SurfaceView implements SurfaceHolder.Callback 
         });
     }
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
-        sync(()->{
+        Runnable removeWindow = () -> {
             cancel();
             detach();
-        });
+        };
+        // A retirement already queued on the GL thread prevents further
+        // swaps. Do not wait on the same stalled draw again on the UI thread.
+        if (retiring) worker.post(removeWindow);
+        else sync(removeWindow);
     }
 
     void runFrames(boolean enabled,boolean lowLatency) {
         worker.post(()->{
+            if (enabled && (!active || lowLatency!=paced)) {
+                cancel();
+                timing.reset();
+                if (window!=EGL_NO_SURFACE) timed=advanced && lowLatency && enableTiming();
+            }
             active=enabled;
             paced=lowLatency;
             if (active) schedule();
@@ -84,14 +123,22 @@ final class PortalEglView extends SurfaceView implements SurfaceHolder.Callback 
         });
     }
 
-    // Finish work that references the current native client before teardown.
-    void retire() {
-        sync(()->{
-            active=false;
-            cancel();
-            if (used && window!=EGL_NO_SURFACE) client.releaseGraphics();
-            used=false;
-            force=true;
+    private void releaseClient() {
+        active = false;
+        cancel();
+        if (used && window != EGL_NO_SURFACE) client.releaseGraphics();
+        used = false;
+        force = true;
+    }
+
+    void retire() { sync(this::releaseClient); }
+
+    void retireAsync(Runnable finished) {
+        retiring = true;
+        worker.post(() -> {
+            releaseClient();
+            retiring = false;
+            main.post(finished);
         });
     }
 
@@ -121,6 +168,26 @@ final class PortalEglView extends SurfaceView implements SurfaceHolder.Callback 
         if (interrupted) Thread.currentThread().interrupt();
     }
 
+    // Debug instrumentation exercises real context teardown and creation
+    // while the old context is still valid for the SDK's cleanup call.
+    void recreateForTest() {
+        if (!BuildConfig.DEBUG) throw new IllegalStateException();
+        Surface surface=getHolder().getSurface();
+        sync(()->{
+            cancel();
+            if (used) client.releaseGraphics();
+            used=false;
+            detach();
+            eglDestroyContext(display,context);
+            context=EGL_NO_CONTEXT;
+            eglTerminate(display);
+            display=EGL_NO_DISPLAY;
+            attach(surface);
+            force=true;
+            schedule();
+        });
+    }
+
     private void attach(Surface surface) {
         if (context==EGL_NO_CONTEXT) {
             display=eglGetDisplay(EGL_DEFAULT_DISPLAY);
@@ -140,8 +207,11 @@ final class PortalEglView extends SurfaceView implements SurfaceHolder.Callback 
         window=eglCreateWindowSurface(display,config,surface,new int[]{EGL_NONE},0);
         if (window==EGL_NO_SURFACE || !eglMakeCurrent(display,window,window,context))
             throw new IllegalStateException();
-        eglSwapInterval(display,1);
+        interval=-1;
         clock=Choreographer.getInstance();
+        timing.reset();
+        if (advanced && android.os.Build.VERSION.SDK_INT>=33) timeline=new Timeline();
+        timed=advanced && active && paced && enableTiming();
     }
 
     private void detach() {
@@ -167,6 +237,7 @@ final class PortalEglView extends SurfaceView implements SurfaceHolder.Callback 
     private final Choreographer.FrameCallback tick=this::onFrame;
     private final Runnable render=this::renderFrame;
     private void cancel() {
+        if (timeline!=null) timeline.remove();
         if (clock!=null) clock.removeFrameCallback(tick);
         worker.removeCallbacks(render);
         scheduled=false;
@@ -174,11 +245,26 @@ final class PortalEglView extends SurfaceView implements SurfaceHolder.Callback 
     private void schedule() {
         if (!active || failed || closed || scheduled || window==EGL_NO_SURFACE) return;
         scheduled=true;
-        clock.postFrameCallback(tick);
+        if (timeline!=null && paced) timeline.post();
+        else clock.postFrameCallback(tick);
     }
     private void onFrame(long frame) {
+        plan(frame,0,0);
+    }
+    private void plan(long frame,long due,long target) {
+        if (portalQueue && paced && timing.staleAfterStalls(frame)) {
+            rearms++;
+            scheduled=false;
+            schedule();
+            return;
+        }
         vsync=frame;
-        long delay=timing.offset(paced);
+        long p=timing.periodNs();
+        boolean valid=due>frame && due-frame<=2*p && target>=due && target-frame<=3*p;
+        deadline=valid ? due : 0;
+        expected=valid ? target : 0;
+        long delay=portalQueue && paced ? timing.schedulePortal(frame,deadline)
+                : timing.schedule(frame,deadline,paced);
         phaseUs=(int)(delay/1000);
         worker.postAtTime(render,(frame+delay)/1_000_000);
     }
@@ -188,15 +274,43 @@ final class PortalEglView extends SurfaceView implements SurfaceHolder.Callback 
         long start=System.nanoTime();
         timing.begin(vsync,start);
         try {
+            // Interval zero lets a burst overwrite a pending window buffer.
+            // Keep the legacy mode available for comparison on the Portal.
+            int target=paced && !advanced && "bengal_515".equals(android.os.Build.DEVICE)?0:1;
+            if (interval!=target) {
+                if (!eglSwapInterval(display,target)) Log.w("PortalTiming","Default EGL pacing retained");
+                interval=target;
+            }
+            // Arm the next vsync before the SDK draw and swap. The same
+            // looper serializes callbacks, so draws cannot overlap.
+            schedule();
             used=true;
             boolean fresh=client.draw(paced ? timing : null);
+            if (retiring) return;
             if (fresh || force) {
-                if (!eglSwapBuffers(display,window)) { fail(); return; }
+                if (portalQueue && paced) android.opengl.GLES20.glFlush();
+                if (deadline!=0 && stats.enabled()) stats.submitted(System.nanoTime()>=deadline);
+                if (timed && paced) {
+                    int result=swapTimed(expected,timing.periodNs(),sample);
+                    if (result<0) { fail(); return; }
+                    if (result==2) timed=false;
+                    if (result==1) {
+                        if (portalQueue) timing.portalPresentation(sample[1]-sample[0]);
+                        else timing.feedback(sample[1],sample[2]);
+                        if (stats.enabled()) stats.presented(sample[0],sample[1],sample[2],timing.periodNs(),sample[3],sample[4]);
+                    }
+                } else if (!eglSwapBuffers(display,window)) { fail(); return; }
                 force=false;
                 swaps++;
+            } else if (portalQueue && paced) {
+                // A timeout redraws the previous image into the back buffer.
+                // Send that work to the GPU now, without waiting or swapping,
+                // so the next fresh frame doesn't inherit deferred draws.
+                android.opengl.GLES20.glFlush();
             }
-            timing.finish(vsync,start,System.nanoTime(),fresh);
-            schedule();
+            long finish=System.nanoTime();
+            if (portalQueue && paced && fresh) timing.portalSubmission(finish-start,finish);
+            timing.finish(vsync,start,finish,fresh);
         } catch (RuntimeException e) { fail(); }
     }
 }

@@ -13,7 +13,7 @@ public final class DualSenseActivity extends Activity {
     private DualSenseLink link;
     private TextView address, message, code;
     private Button action, forget;
-    private Switch enabled;
+    private Switch enabled, discover;
     private boolean pairing, updating;
     private final Runnable expire = () -> reset("Pairing expired");
 
@@ -49,7 +49,7 @@ public final class DualSenseActivity extends Activity {
         back.setOnClickListener(v -> finish());
         text(page, "DualSense passthrough", 26, 0xffffffff);
         address = text(page, "", 19, 0xffa4daff);
-        text(page, "Run PortalDualSense.exe on your gaming PC. Keep both devices on the same Wi-Fi network.", 15, 0xffc8ddf3);
+        text(page, "Open OpenParsec Companion on your PC, then start a stream on the same private network.", 15, 0xffc8ddf3);
         message = text(page, "", 17, 0xffffffff);
         code = text(page, "", 30, 0xffa4daff);
         code.setTypeface(android.graphics.Typeface.create("sans-serif-medium",0));
@@ -65,6 +65,12 @@ public final class DualSenseActivity extends Activity {
             }
         });
         page.addView(enabled,-2,dp(50));
+        discover = new Switch(this);
+        discover.setText("Offer pairing when a stream starts    ");
+        discover.setTextColor(0xffffffff);
+        discover.setChecked(prefs.getBoolean("discover",true));
+        discover.setOnCheckedChangeListener((v,on)->prefs.edit().putBoolean("discover",on).apply());
+        page.addView(discover,-2,dp(50));
         LinearLayout buttons = new LinearLayout(this);
         action = new Button(this);
         action.setOnClickListener(v -> {
@@ -72,7 +78,7 @@ public final class DualSenseActivity extends Activity {
             else if (code.length() > 0) {
                 link.confirm();
                 action.setEnabled(false);
-                message.setText("Confirm on the PC to finish pairing.");
+                message.setText("Approve on the PC to finish pairing.");
             } else reset(null);
         });
         style(action,true);
@@ -81,7 +87,10 @@ public final class DualSenseActivity extends Activity {
         forget.setText("Forget PC");style(forget,false);
         buttons.addView(new Space(this),dp(12),1);
         forget.setOnClickListener(v -> {
-            prefs.edit().clear().apply();
+            HostExtras.forget(prefs);
+            SharedPreferences.Editor change=prefs.edit().remove("host").remove("peer").remove("enabled");
+            HomeLibrary.reset(change);
+            change.apply();
             reset(null);
         });
         buttons.addView(forget,dp(148),dp(48));
@@ -111,6 +120,7 @@ public final class DualSenseActivity extends Activity {
         stop();
         pairing = true;
         enabled.setVisibility(View.GONE);
+        discover.setVisibility(View.GONE);
         forget.setVisibility(View.GONE);
         action.setText("Cancel");
         message.setText("Starting…");
@@ -139,6 +149,7 @@ public final class DualSenseActivity extends Activity {
         code.setVisibility(View.GONE);
         forget.setVisibility(paired ? View.VISIBLE : View.GONE);
         enabled.setVisibility(paired ? View.VISIBLE : View.GONE);
+        discover.setVisibility(paired?View.GONE:View.VISIBLE);
         action.setText(paired ? "Pair another PC" : "Pair PC");
         boolean ready = DualSenseLink.available();
         try { address.setText("Portal IP   " + DualSenseLink.address().getHostAddress()); }
@@ -147,7 +158,7 @@ public final class DualSenseActivity extends Activity {
         action.setEnabled(ready);
         enabled.setEnabled(ready);
         message.setText(!ready ? "Check Wi-Fi and controller access, then reopen this page."
-                : reason != null ? reason : paired ? "Paired" : "Tap Pair PC to get started.");
+                : reason != null ? reason : paired ? "Paired" : "For manual setup, select Pair PC below.");
         if (ready && enabled.isChecked()) {
             link = new DualSenseLink(this,false,(up, status, match) -> message.setText(status));
         }

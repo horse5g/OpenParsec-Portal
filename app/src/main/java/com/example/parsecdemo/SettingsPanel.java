@@ -37,6 +37,10 @@ public final class SettingsPanel {
         TextView title=text(a,"Settings",31,WHITE);
         title.setTypeface(Typeface.create("sans-serif-light",0));
         top.addView(title,new LinearLayout.LayoutParams(0,W,1));
+        if(!small) {
+            top.addView(controlHint(a,"Select",KbmButtonIcon.CROSS));
+            top.addView(controlHint(a,"Back",KbmButtonIcon.CIRCLE));
+        }
         top.addView(icon(a,R.drawable.ic_close,11,"Close",onClose::onClose),dp(a,47),dp(a,47));
         inside.addView(top,F,dp(a,72));
         LinearLayout split=new LinearLayout(a);
@@ -67,6 +71,18 @@ public final class SettingsPanel {
         addDivider(a, controller);
         controller.addView(rowAction(a, "Test controller", "Check buttons, sticks and triggers locally",
                 () -> a.startActivity(new android.content.Intent(a, ControllerCheckActivity.class))));
+
+        if(a instanceof ParsecActivity session) {
+            addDivider(a,controller);
+            View touch=rowToggle(a,"Touch gamepad",session.touchPadVisible(),session::showTouchPad);
+            if(!session.canUseTouchPad()) {
+                touch.setEnabled(false);
+                touch.setAlpha(.5f);
+                ((ViewGroup)touch).getChildAt(1).setEnabled(false);
+                controller.addView(rowNote(a,"Touch controls need a connected standard gamepad. Turn off passthrough and KBM first."));
+            }
+            controller.addView(touch);
+        }
 
         // Interactivity
         LinearLayout interact = catCard(a);
@@ -107,16 +123,62 @@ public final class SettingsPanel {
         addDivider(a, graphics);
         graphics.addView(rowToggle(a, "Experimental Renderer",
                 s.experimentalRenderer(), s::experimentalRenderer));
-        graphics.addView(rowNote(a,"Uses adaptive timing with Low Latency Video. Takes effect on reconnect."));
+        graphics.addView(rowToggle(a, "EGL Presentation Timing",
+                s.presentationTiming(), s::presentationTiming));
+        graphics.addView(rowNote(a,"For the experimental renderer with Low Latency Video. Turn off for previous EGL timing. Renderer changes apply to new sessions."));
         addDivider(a, graphics);
         graphics.addView(rowToggle(a, "Force Software Decoder",
                 s.decoderCompatibility(), s::decoderCompatibility));
         addDivider(a, graphics);
         graphics.addView(rowToggle(a, "Show Performance Stats",
                 s.showStats(), s::showStats));
+        addDivider(a, graphics);
+        graphics.addView(rowToggle(a, "Detailed Performance Stats",
+                s.detailedStats(), s::detailedStats));
+        graphics.addView(rowNote(a,"Adds timing graphs and audio diagnostics when stats are visible."));
 
         // Appearance
         LinearLayout appearance = catCard(a);
+        FlowBackdrop preview=new FlowBackdrop(a);
+        FrameLayout sample=new FrameLayout(a);
+        sample.setBackground(shape(a,0xff060a14,14,0));
+        sample.setClipToOutline(true);
+        sample.addView(preview,F,F);
+        LinearLayout caption=catCard(a);
+        caption.setPadding(dp(a,18),0,0,0);
+        caption.setGravity(Gravity.CENTER_VERTICAL);
+        caption.addView(text(a,"Theme color",13,SOFT));
+        TextView colorName=text(a,s.palette().label,24,WHITE);
+        caption.addView(colorName);
+        sample.addView(caption,F,F);
+        appearance.addView(sample,F,dp(a,small?82:104));
+        LinearLayout swatches=new LinearLayout(a);
+        swatches.setGravity(Gravity.CENTER_VERTICAL);
+        for(MenuTheme theme:MenuTheme.values()){
+            View swatch=new ColorSwatch(a,theme);
+            swatch.setSelected(s.palette()==theme);
+            swatch.setOnClickListener(v->{
+                for(int i=0;i<swatches.getChildCount();i++){
+                    View item=swatches.getChildAt(i);
+                    item.setSelected(item==v);
+                }
+                colorName.setText(theme.label);
+                s.palette(theme);
+                preview.refresh();
+                if(a instanceof HostListActivity home)home.refreshTheme();
+            });
+            swatches.addView(swatch,new LinearLayout.LayoutParams(0,dp(a,56),1));
+        }
+        appearance.addView(swatches,F,dp(a,72));
+        addDivider(a,appearance);
+        appearance.addView(rowToggle(a,"Background motion",s.menuMotion(),enabled->{
+            s.menuMotion(enabled);
+            preview.refresh();
+            if(a instanceof HostListActivity home)home.refreshTheme();
+        }));
+        addDivider(a,appearance);
+        appearance.addView(rowToggle(a,"Game artwork as background",s.gameArtwork(),s::gameArtwork));
+        addDivider(a,appearance);
         appearance.addView(rowPicker(a, "Dialog and overlay theme",
                 new String[]{"System default", "Light", "Dark"},
                 new String[]{Settings.THEME_SYSTEM, Settings.THEME_LIGHT, Settings.THEME_DARK},
@@ -133,6 +195,32 @@ public final class SettingsPanel {
 
         // Misc
         LinearLayout misc = catCard(a);
+        if (a instanceof ParsecActivity session) {
+            LinearLayout delay=row(a,"Audio delay");
+            delay.setPadding(dp(a,16),0,dp(a,16),0);
+            Slider bar=new Slider(a);
+            bar.setValueFrom(0);
+            bar.setValueTo(1000);
+            bar.setStepSize(25);
+            bar.setValue(session.audioDelayMs());
+            bar.setContentDescription("Audio delay in milliseconds");
+            bar.setLabelFormatter(value->value==0?"Off":Math.round(value)+" ms");
+            bar.setThumbTintList(ColorStateList.valueOf(WHITE));
+            bar.setTrackActiveTintList(ColorStateList.valueOf(BLUE));
+            bar.setTrackInactiveTintList(ColorStateList.valueOf(0x55ffffff));
+            TextView amount=text(a,session.audioDelayMs()==0?"Off":session.audioDelayMs()+" ms",15,BLUE);
+            amount.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+            bar.addOnChangeListener((slider,value,fromUser)->{
+                int ms=Math.round(value);
+                session.setAudioDelayMs(ms);
+                amount.setText(ms==0?"Off":ms+" ms");
+            });
+            delay.addView(bar,dp(a,small?105:245),dp(a,50));
+            delay.addView(amount,dp(a,72),W);
+            misc.addView(delay);
+            misc.addView(rowNote(a,"For sound ahead of video. Applies to this session only. Leave off for games."));
+            addDivider(a,misc);
+        }
         if (android.os.Build.VERSION.SDK_INT >= 29) {
             misc.addView(rowToggle(a, "Low Latency Wi-Fi", s.wifiLatency(), s::wifiLatency));
             misc.addView(rowNote(a, "Only while streaming. May use more battery."));
@@ -168,6 +256,7 @@ public final class SettingsPanel {
                     t.setSelected(t==tab);
                     t.setTextColor(t==tab?WHITE:SOFT);
                 }
+                if(!tab.isInTouchMode() && !tab.hasFocus())tab.requestFocus();
                 page.removeAllViews();
                 TextView heading=text(a,names[section],20,WHITE);
                 heading.setPadding(dp(a,16),0,0,0);
@@ -201,6 +290,39 @@ public final class SettingsPanel {
                 if(dispatcher!=null) dispatcher.unregisterOnBackInvokedCallback(back);
             }
         });
+    }
+    private static final class ColorSwatch extends View {
+        final MenuTheme theme;
+        final android.graphics.Paint paint=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        android.graphics.Shader tint;
+        ColorSwatch(Context a,MenuTheme theme){
+            super(a);this.theme=theme;
+            setContentDescription(theme.label);
+            interactive(this);
+        }
+        @Override protected void onSizeChanged(int w,int h,int ow,int oh) {
+            tint=new android.graphics.LinearGradient(w*.4f,h*.18f,w*.6f,h*.78f,
+                theme.light,theme.deep,android.graphics.Shader.TileMode.CLAMP);
+        }
+        @Override protected void drawableStateChanged(){super.drawableStateChanged();invalidate();}
+        @Override protected void onDraw(android.graphics.Canvas c){
+            float x=getWidth()/2f,y=getHeight()/2f,r=Math.min(Math.min(x,y)*.60f,dp(getContext(),17));
+            paint.setShader(tint);paint.setStyle(android.graphics.Paint.Style.FILL);
+            c.drawCircle(x,y,r,paint);paint.setShader(null);
+            if(isSelected() || isFocused()){
+                paint.setColor(isFocused()?WHITE:0xb0ffffff);
+                paint.setStyle(android.graphics.Paint.Style.STROKE);
+                paint.setStrokeWidth(dp(getContext(),isFocused()?2.5f:1.3f));
+                c.drawCircle(x,y,r+dp(getContext(),4),paint);
+                if(isSelected()){
+                    paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+                    paint.setStrokeWidth(dp(getContext(),2));
+                    paint.setColor(0xff102038);
+                    c.drawLine(x-r*.42f,y,x-r*.11f,y+r*.31f,paint);
+                    c.drawLine(x-r*.11f,y+r*.31f,x+r*.43f,y-r*.30f,paint);
+                }
+            }
+        }
     }
     private static LinearLayout catCard(Context a) {
         LinearLayout l=new LinearLayout(a);

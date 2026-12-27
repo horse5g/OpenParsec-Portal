@@ -126,7 +126,7 @@ public class GamepadBridgeTest implements GamepadBridge.Output {
         assertFalse(stream.holding);
     }
 
-    @Test public void briefReportGapRecoversButLongLossDisconnects() throws Exception {
+    @Test public void longHardwareLossStaysNeutralAndRecovers() throws Exception {
         DualSenseReports.Input stream=new DualSenseReports.Input(0);
         byte[] pad=DualSenseReports.neutral();
         assertNull(stream.next(90,false,pad,0));
@@ -135,7 +135,9 @@ public class GamepadBridgeTest implements GamepadBridge.Output {
         assertTrue(stream.holding);
         assertSame(pad,stream.next(701,false,pad,64));
         assertFalse(stream.holding);
-        assertThrows(java.io.IOException.class,()->stream.next(3701,false,pad,0));
+        assertNotNull(stream.next(3701,false,pad,0));
+        assertArrayEquals(Arrays.copyOfRange(pad,8,64),Arrays.copyOfRange(stream.next(65000,false,pad,0),8,64));
+        assertSame(pad,stream.next(65001,false,pad,64));
     }
 
     @Test public void micPressIsLocalAndOnlyFiresOncePerHold() {
@@ -157,5 +159,19 @@ public class GamepadBridgeTest implements GamepadBridge.Output {
         assertEquals(0,GamepadInputHandler.scale(-.06f,.1f));
         assertEquals(32767,GamepadInputHandler.scale(1,0));
         assertEquals(-32767,GamepadInputHandler.scale(-1,0));
+    }
+
+    @Test public void sessionPadNeutralizesWithoutHotplug() {
+        bridge.ensureAttached();
+        bridge.physical.onButton(0,true);
+        bridge.ensureAttached();
+        bridge.neutral();
+        bridge.touch.onAxis(3,500);
+        bridge.neutral();
+        bridge.ensureAttached();
+        bridge.setDetached(true);
+        bridge.ensureAttached();
+        bridge.disconnect();
+        assertEquals(List.of("1b0=false","1b0=true","1b0=false","1a3=500","1a3=0","unplug1"),events);
     }
 }
