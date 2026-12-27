@@ -5,6 +5,37 @@ This build installs as **OpenParsec Portal** (`com.psportal.openparsec`).
 It has its own login, preferences and local signing key. Upstream update
 prompts are disabled because those releases target the original package.
 
+## Experimental EGL and Wi-Fi (portal.12)
+
+The optional renderer uses a dedicated display thread, a GLES 2 context
+and a SurfaceView. Both renderers use the SDK for decoding and drawing.
+Changing renderer takes effect when a new session creates its view.
+Initialization failures revert to the standard view. An unrecoverable
+context loss closes the session so the next connection can start cleanly.
+
+The experimental path uses Choreographer on the render thread. With
+Low Latency Video enabled, it adjusts the draw offset using the observed
+draw and swap duration. It probes for fresher frames after a missed tick
+and periodically during sustained motion. It caps a presentation at
+three nonblocking SDK draws, checks the time budget before each extra
+draw and swaps once. Repeated video does not cause new swaps unless
+the window needs a redraw. The SDK provides no queue depth or guarantee
+that an arbitrarily deep backlog can be drained in one tick.
+
+The Wi-Fi request uses Android's low-latency Wi-Fi lock and the normal
+WAKE_LOCK permission. It acquires no CPU wake lock and changes no saved
+network settings. PortalTiming reports the held request, active renderer,
+draw offset in microseconds, swaps and frames superseded before a swap.
+The audio log counts repaired packet boundaries as edges. The input check
+compares a packet boundary with eight neighboring slopes on each side
+and smooths outliers in place, without waiting for the next packet.
+
+Run DisplayTimingTest#compareRenderers on a Portal to compare synthetic
+workloads. StreamPlaybackTest covers both renderer lifecycles and
+StreamPacingTest covers adaptive timing and bounded catch-up. Use a live
+stream for final verification. Display queue time is only one part of
+controller-to-screen latency.
+
 ## Short audio gaps (portal.10–11)
 
 The audio reader requests Android audio priority and polls every 2 ms.

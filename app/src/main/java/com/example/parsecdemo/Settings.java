@@ -61,6 +61,12 @@ public final class Settings {
     public boolean decoderCompatibility() { return sp.getBoolean("decoderCompat", false); }
     public void decoderCompatibility(boolean v) { sp.edit().putBoolean("decoderCompat", v).apply(); }
 
+    public boolean experimentalRenderer() { return sp.getBoolean("experimentalEgl", false); }
+    public void experimentalRenderer(boolean v) { sp.edit().putBoolean("experimentalEgl", v).apply(); }
+
+    public boolean wifiLatency() { return sp.getBoolean("wifiLatency", true); }
+    public void wifiLatency(boolean v) { sp.edit().putBoolean("wifiLatency", v).apply(); }
+
     public boolean lowLatency() { return sp.getBoolean("lowLatency", true); }
     public void lowLatency(boolean v) { sp.edit().putBoolean("lowLatency", v).apply(); }
 

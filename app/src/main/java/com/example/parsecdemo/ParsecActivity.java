@@ -51,6 +51,12 @@ public class ParsecActivity extends Activity {
 
     private Parsec parsec;
     private ClientGLSurface surface;
+    private final StreamWifi streamWifi = new StreamWifi();
+
+    private void syncStreamWifi() {
+        streamWifi.update(this, resumed && !isReconnecting && surface != null
+                && parsec != null && settings.wifiLatency());
+    }
     private TextView statusView;
     private View cursorView;
     private FrameLayout root;
@@ -301,7 +307,7 @@ public class ParsecActivity extends Activity {
             // renderInit starts polling before the first onResume. Pick the
             // wired output first so the first packet doesn't open a second route.
             playback = new PortalPlayback(this);
-            surface = new ClientGLSurface(getApplicationContext());
+            surface = new ClientGLSurface(this);
             surface.setParsec(parsec);
             applySettingsToSurface();
             surface.setTrackpadListener((x, y, visible) -> {
@@ -690,6 +696,7 @@ public class ParsecActivity extends Activity {
     // ===================== IO pump (cursor/rumble/clipboard/stats) =========
 
     private void startIoPump() {
+        syncStreamWifi();
         updateLink();
         if (ioHandler == null) ioHandler = new android.os.Handler(getMainLooper());
         ioHandler.removeCallbacks(ioPump);
@@ -703,6 +710,7 @@ public class ParsecActivity extends Activity {
     }
 
     private void stopIoPump() {
+        streamWifi.release();
         if (ioHandler != null) ioHandler.removeCallbacks(ioPump);
         // Drop relative mode so a paused/ended session doesn't leave the cursor hidden.
         if (surface != null && lastRelativeMode) {
@@ -753,10 +761,11 @@ public class ParsecActivity extends Activity {
             long now = android.os.SystemClock.elapsedRealtime();
             long fresh = surface.framesRenderedSnapshot();
             Log.d("PortalTiming", String.format(java.util.Locale.US,
-                    "fps=%.1f ping=%.1f dec=%.1f enc=%.1f sw=%b paced=%b",
+                    "fps=%.1f ping=%.1f dec=%.1f enc=%.1f sw=%b paced=%b wifi=%b %s",
                     (fresh - lastReportFrames) * 1000.0 / Math.max(1, now - lastReportMs),
                     parsec.clientGetNetworkLatency(), parsec.clientGetDecodeLatency(),
-                    parsec.clientGetEncodeLatency(), parsec.clientDecoderFellBack(), settings.lowLatency()));
+                    parsec.clientGetEncodeLatency(), parsec.clientDecoderFellBack(), settings.lowLatency(), streamWifi.held(),
+                    surface.timingSummary()));
             lastReportFrames = fresh;
             lastReportMs = now;
         }
@@ -834,7 +843,8 @@ public class ParsecActivity extends Activity {
         StringBuilder sb = new StringBuilder();
         sb.append(String.format(java.util.Locale.US,
                 "%d fps  ping %.0fms\ndec %.1fms  enc %.1fms", currentFps, net, dec, enc));
-        if (surface != null) sb.append("\nPeak draw gap ").append(surface.peakGapMs()).append(" ms");
+        if (surface != null) sb.append("\n").append(surface.rendererName())
+                .append("  Peak gap ").append(surface.peakGapMs()).append(" ms");
         if (fellBack) sb.append("  [SW decode]");
         // Inline warnings — colorize red when degraded.
         boolean warn = net > 80f || dec > 30f || fellBack;
@@ -924,7 +934,7 @@ public class ParsecActivity extends Activity {
      *  deferred retry path can share it. */
     private void setupAfterConnect() {
         statusView.setVisibility(View.GONE);
-        surface = new ClientGLSurface(getApplicationContext());
+        surface = new ClientGLSurface(this);
         surface.setParsec(parsec);
         applySettingsToSurface();
         surface.setTrackpadListener((x, y, visible) -> {
@@ -961,6 +971,7 @@ public class ParsecActivity extends Activity {
         }
         if (isReconnecting) return;
         isReconnecting = true;
+        streamWifi.release();
         stopLink();
         statusView.setText("Reconnecting…");
         statusView.setVisibility(View.VISIBLE);
@@ -1019,7 +1030,7 @@ public class ParsecActivity extends Activity {
                 if (surface == null) {
                     // Defensive: rebuild the surface only if it's truly gone
                     // (e.g. shutdown raced an early activity teardown).
-                    surface = new ClientGLSurface(getApplicationContext());
+                    surface = new ClientGLSurface(this);
                     surface.setTrackpadListener((x, y, visible) -> {
                         if (cursorView == null) return;
                         if (!visible) { cursorView.setVisibility(View.GONE); return; }
@@ -1441,6 +1452,7 @@ public class ParsecActivity extends Activity {
 
     private void applySettingsToSurface() {
         if (surface == null) return;
+        syncStreamWifi();
         surface.setLowLatency(settings.lowLatency());
         surface.setTrackpadMode(settings.isTouchpadMode());
         surface.setSensitivity(settings.mouseSensitivity());

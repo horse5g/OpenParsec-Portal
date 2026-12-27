@@ -91,3 +91,34 @@ static void rejoin(struct continuity *h, int16_t *pcm, int n)
         }
     }
 }
+
+// An SDK packet can have a hard step even when the mixer never underruns.
+// Only smooth a boundary much larger than the surrounding slopes. Use
+// samples already in the queue and leave the caller's SDK buffer untouched.
+static int smooth_packet_edge(int16_t *ring, int capacity, int start)
+{
+    enum { WIDTH=48, NEIGHBORS=8 };
+    int channels=0;
+    for (int c=0;c<2;c++) {
+        int prev=ring[2*((start+capacity-1)%capacity)+c];
+        int jump=abs(ring[2*start+c]-prev);
+        if (jump<1800) continue;
+        int local=0;
+        for (int i=1;i<=NEIGHBORS;i++) {
+            int k=(start+capacity-1-i)%capacity;
+            int l=(start+i)%capacity;
+            local+=abs(ring[2*k+c]-ring[2*((k+1)%capacity)+c]);
+            local+=abs(ring[2*l+c]-ring[2*((l+capacity-1)%capacity)+c]);
+        }
+        if (jump*2*NEIGHBORS <= 8*local) continue;
+        channels++;
+        for (int i=0;i<WIDTH;i++) {
+            int idx=2*((start+i)%capacity)+c;
+            // Smoothstep has zero slope at both ends.
+            int w=(i+1)*(i+1)*(3*WIDTH-2*(i+1));
+            int den=WIDTH*WIDTH*WIDTH;
+            ring[idx]=(int16_t)(((int64_t)prev*(den-w)+(int64_t)ring[idx]*w)/den);
+        }
+    }
+    return channels!=0;
+}

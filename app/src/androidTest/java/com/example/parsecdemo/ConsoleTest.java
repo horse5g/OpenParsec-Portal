@@ -58,6 +58,13 @@ public class ConsoleTest {
             i.runOnMainSync(()->find(root,"Stream settings").performClick());
             i.runOnMainSync(()->find(root,"Open settings").performClick());
             assertNotNull(find(root,"Low Latency Video"));
+            Settings prefs=new Settings(a);
+            boolean original=prefs.experimentalRenderer();
+            View experimental=(View)find(root,"Experimental Renderer").getParent();
+            i.runOnMainSync(experimental::performClick);
+            assertEquals(!original,prefs.experimentalRenderer());
+            i.runOnMainSync(experimental::performClick);
+            assertEquals(original,prefs.experimentalRenderer());
             shot(a,"graphics");
             i.runOnMainSync(()->((View)find(root,"Host Resolution").getParent()).performClick());
             SystemClock.sleep(350);

@@ -18,6 +18,7 @@ public class StreamPlaybackTest {
         final AtomicInteger draws = new AtomicInteger();
         final CountDownLatch delayed = new CountDownLatch(1);
         volatile int audioWhileBlocked;
+        @Override public void clientGLDestroy() {}
         @Override public void clientSetDimensions(int w,int h) {}
         @Override public void clientPollEvents() {}
         @Override public void clientPollAudio() { audio.incrementAndGet(); }
@@ -33,7 +34,10 @@ public class StreamPlaybackTest {
         }
     }
 
-    @Test public void pacedSurface() throws Exception {
+    @Test public void pacedSurface() throws Exception { exercise(false); }
+    @Test public void experimentalSurface() throws Exception { exercise(true); }
+
+    private void exercise(boolean experimental) throws Exception {
         Instrumentation i=InstrumentationRegistry.getInstrumentation();
         ParsecActivity a=(ParsecActivity)i.startActivitySync(new Intent(i.getTargetContext(),
                 ParsecActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -43,11 +47,12 @@ public class StreamPlaybackTest {
             i.runOnMainSync(() -> {
                 ClientGLSurface s=views[0]=new ClientGLSurface(a);
                 s.setParsec(feed);
-                s.renderInit();
+                s.renderInit(experimental);
                 a.setContentView(s);
             });
             ClientGLSurface s=views[0];
             assertTrue(feed.delayed.await(3, TimeUnit.SECONDS));
+            assertEquals(experimental?"EGL":"GL",s.rendererName());
             assertTrue("Audio stopped during video stall",feed.audioWhileBlocked>10);
             SystemClock.sleep(450);
             i.runOnMainSync(s::onPause);

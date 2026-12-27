@@ -152,6 +152,13 @@ Java_parsec_bindings_Parsec_clientSetDimensions(JNIEnv *env, jobject instance,
     ParsecClientSetDimensions(parsec, (uint32_t) x, (uint32_t) y, 1.0f);
 }
 
+JNIEXPORT void JNICALL
+Java_parsec_bindings_Parsec_clientGLDestroy(JNIEnv *env, jobject instance)
+{
+    Parsec *parsec = getPointer(env, instance, "parsec");
+    if (parsec) ParsecClientGLDestroy(parsec);
+}
+
 JNIEXPORT jboolean JNICALL
 Java_parsec_bindings_Parsec_clientGLRenderFrame(JNIEnv *env, jobject instance)
 {

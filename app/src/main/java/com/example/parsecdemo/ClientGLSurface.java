@@ -12,7 +12,7 @@ import javax.microedition.khronos.opengles.GL10;
 import parsec.bindings.Parsec;
 
 /**
- * GLSurfaceView wrapper that:
+ * Stream surface wrapper that:
  *  - renders Parsec stream
  *  - exposes Touchpad and Direct input modes (OpenParsec-equivalent)
  *  - reports a local visual cursor position to a TrackpadListener for an
@@ -21,12 +21,20 @@ import parsec.bindings.Parsec;
  *    aspect-ratio (letterbox) math so the host cursor can reach the
  *    edges of the rendered frame even when aspects mismatch
  */
-public class ClientGLSurface extends GLSurfaceView {
+public class ClientGLSurface extends android.widget.FrameLayout {
     public interface TrackpadListener {
         void onTrackpadCursorChanged(float x, float y, boolean visible);
     }
 
     private Parsec parsec;
+    private GLSurfaceView standard;
+    private PortalEglView experimental;
+    private volatile long skipped;
+
+    String rendererName() { return experimental==null ? "GL" : "EGL"; }
+    String timingSummary() {
+        return (experimental==null ? "GL" : experimental.summary())+" skipped="+skipped;
+    }
     private final StreamAudioPump audioPump = new StreamAudioPump(() -> {
         try {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);
@@ -40,7 +48,7 @@ public class ClientGLSurface extends GLSurfaceView {
         @Override public void doFrame(long timeNanos) {
             if (!ticking) return;
             // GLSurfaceView coalesces requests if the GPU is still busy.
-            requestRender();
+            if (standard!=null) standard.requestRender();
             clock.postFrameCallback(this);
         }
     };
@@ -57,22 +65,24 @@ public class ClientGLSurface extends GLSurfaceView {
         boolean active = !paused && parsecAlive;
         if (active) audioPump.start(parsec::clientPollAudio);
         else audioPump.stop();
-        setRenderMode(active && !lowLatency ? RENDERMODE_CONTINUOUSLY : RENDERMODE_WHEN_DIRTY);
-        boolean needed = active && lowLatency;
+        if (experimental!=null) experimental.runFrames(active,lowLatency);
+        if (standard!=null) standard.setRenderMode(active && !lowLatency ?
+                GLSurfaceView.RENDERMODE_CONTINUOUSLY : GLSurfaceView.RENDERMODE_WHEN_DIRTY);
+        boolean needed = standard!=null && active && lowLatency;
         if (needed == ticking) return;
         ticking = needed;
         if (needed) clock.postFrameCallback(tick);
         else clock.removeFrameCallback(tick);
     }
 
-    @Override public void onPause() {
+    public void onPause() {
         paused = true;
         syncPacing();
-        super.onPause();
+        if (standard!=null) standard.onPause();
     }
 
-    @Override public void onResume() {
-        super.onResume();
+    public void onResume() {
+        if (standard!=null) standard.onResume();
         paused = false;
         syncPacing();
     }
@@ -277,6 +287,7 @@ public class ClientGLSurface extends GLSurfaceView {
 
     public void setParsec(Parsec parsec) {
         audioPump.stop();
+        if (experimental!=null && this.parsec!=null) experimental.retire();
         synchronized (parsecLock) {
             this.parsec = parsec;
             this.parsecAlive = parsec != null;
@@ -409,57 +420,108 @@ public class ClientGLSurface extends GLSurfaceView {
     }
 
     public void renderInit() {
-        setEGLContextClientVersion(2);
-        setRenderer(new Renderer() {
-            private int lastInterval = -1;
-            @Override public void onSurfaceCreated(GL10 gl10, javax.microedition.khronos.egl.EGLConfig eglConfig) {}
-            @Override public void onSurfaceChanged(GL10 gl10, int width, int height) {
-                lastInterval = -1;
-                surfaceWidth = width;
-                surfaceHeight = height;
-                if (cursorX == 0f && cursorY == 0f) {
-                    cursorX = width / 2f;
-                    cursorY = height / 2f;
-                }
-                synchronized (parsecLock) {
-                    if (parsecAlive && parsec != null) parsec.clientSetDimensions(width, height);
-                }
-                if (trackpadMode) notifyCursor(true);
-            }
-            @Override public void onDrawFrame(GL10 gl10) {
-                synchronized (parsecLock) {
-                    if (!parsecAlive || parsec == null) return;
-                    // With Choreographer already pacing submissions, allow
-                    // the Portal compositor to replace a pending stale buffer.
-                    // Keep the normal blocking interval for continuous mode.
-                    boolean paced = lowLatency;
-                    int interval = paced && android.os.Build.DEVICE.equals("bengal_515") ? 0 : 1;
-                    if (interval != lastInterval) {
-                        if (!EGL14.eglSwapInterval(EGL14.eglGetCurrentDisplay(), interval))
-                            android.util.Log.w("PortalTiming", "Default EGL pacing retained");
-                        lastInterval = interval;
+        renderInit(new Settings(getContext()).experimentalRenderer());
+    }
+
+    void renderInit(boolean useEgl) {
+        if (useEgl) {
+            experimental=new PortalEglView(getContext(),new PortalEglView.Client() {
+                @Override public void resize(int w,int h) { resizeVideo(w,h); }
+                @Override public boolean draw(DisplayPacer timing) { return drawVideo(timing); }
+                @Override public void releaseGraphics() {
+                    synchronized (parsecLock) {
+                        if (parsecAlive) parsec.clientGLDestroy();
                     }
-                    long start = System.nanoTime();
-                    pacer.begin(start, paced);
-                    // Drain client events (cursor mode, rumble, host clipboard)
-                    // once per frame; the UI-thread IO pump reads the results.
-                    parsec.clientPollEvents();
-                    boolean fresh;
-                    int draws = 0;
-                    do {
-                        fresh = parsec.clientGLRenderFrame();
-                        if (++draws == 1 && fresh) framesRendered++;
-                    } while (pacer.another(fresh, draws, System.nanoTime() - start));
                 }
+                @Override public void fallback(boolean safe) {
+                    if (!initialized) return;
+                    new Settings(getContext()).experimentalRenderer(false);
+                    if (!safe) {
+                        android.widget.Toast.makeText(getContext(),"Display reset. Reconnect with the standard renderer.",
+                                android.widget.Toast.LENGTH_LONG).show();
+                        if (getContext() instanceof android.app.Activity a) a.finish();
+                        return;
+                    }
+                    experimental.close();
+                    removeView(experimental);
+                    experimental=null;
+                    installStandard();
+                    syncPacing();
+                    android.widget.Toast.makeText(getContext(),"Using the standard renderer",
+                            android.widget.Toast.LENGTH_SHORT).show();
+                }
+            });
+            addView(experimental,LayoutParams.MATCH_PARENT,LayoutParams.MATCH_PARENT);
+        } else installStandard();
+        initialized=true;
+        syncPacing();
+    }
+
+    private void resizeVideo(int width,int height) {
+        surfaceWidth=width;
+        surfaceHeight=height;
+        if (cursorX==0f && cursorY==0f) {
+            cursorX=width/2f;
+            cursorY=height/2f;
+        }
+        synchronized (parsecLock) {
+            if (parsecAlive) parsec.clientSetDimensions(width,height);
+        }
+        if (trackpadMode) notifyCursor(true);
+    }
+
+    private void installStandard() {
+        standard=new GLSurfaceView(getContext());
+        standard.setEGLContextClientVersion(2);
+        standard.setRenderer(new GLSurfaceView.Renderer() {
+            private int lastInterval=-1;
+            @Override public void onSurfaceCreated(GL10 gl,javax.microedition.khronos.egl.EGLConfig config) {}
+            @Override public void onSurfaceChanged(GL10 gl,int width,int height) {
+                lastInterval=-1;
+                resizeVideo(width,height);
+            }
+            @Override public void onDrawFrame(GL10 gl) {
+                int interval=lowLatency && android.os.Build.DEVICE.equals("bengal_515") ? 0 : 1;
+                if (interval!=lastInterval) {
+                    if (!EGL14.eglSwapInterval(EGL14.eglGetCurrentDisplay(),interval))
+                        android.util.Log.w("PortalTiming","Default EGL pacing retained");
+                    lastInterval=interval;
+                }
+                drawVideo(null);
             }
         });
-        initialized = true;
-        syncPacing();
-        setPreserveEGLContextOnPause(true);
+        standard.setPreserveEGLContextOnPause(true);
+        addView(standard,LayoutParams.MATCH_PARENT,LayoutParams.MATCH_PARENT);
+        if (paused) standard.onPause();
+    }
+
+    private boolean drawVideo(DisplayPacer timing) {
+        synchronized (parsecLock) {
+            if (!parsecAlive) return false;
+            long start=System.nanoTime();
+            pacer.begin(start,timing==null && lowLatency);
+            parsec.clientPollEvents();
+            int freshCount=0, calls=0;
+            boolean fresh;
+            do {
+                fresh=parsec.clientGLRenderFrame();
+                calls++;
+                if (fresh) freshCount++;
+                long elapsed=System.nanoTime()-start;
+                if (timing==null ? !pacer.another(fresh,calls,elapsed)
+                        : !timing.takeAnother(calls,fresh,elapsed)) break;
+            } while (true);
+            if (freshCount==0) return false;
+            skipped+=freshCount-1;
+            framesRendered++;
+            return true;
+        }
     }
 
     public void shutdown() {
         setParsec(null);
+        initialized=false;
+        if (experimental!=null) experimental.close();
     }
 
     @Override

@@ -7,6 +7,30 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.Assert.*;
 
 public class StreamPacingTest {
+    @Test public void adaptiveTimingAndBoundedDrain() {
+        DisplayPacer p=new DisplayPacer();
+        long initial=p.offset(true);
+        assertTrue(initial>0);
+        assertEquals(0,p.offset(false));
+        p.begin(1,1);
+        p.finish(1,1,18_000_000,true);
+        assertTrue(p.offset(true)<initial);
+        p.begin(40_000_000,41_000_000);
+        assertTrue(p.takeAnother(1,true,100_000));
+        assertTrue(p.takeAnother(2,true,300_000));
+        assertFalse(p.takeAnother(3,true,400_000));
+        assertFalse(p.takeAnother(1,true,5_000_000));
+        assertFalse(p.takeAnother(1,false,50_000));
+        for(int k=0;k<200;k++) {
+            long f=60_000_000L+k*16_666_667L;
+            p.begin(f,f);
+            p.finish(f,f,f+1_000_000,true);
+        }
+        assertEquals(initial,p.offset(true));
+        p.refresh(120);
+        assertTrue(p.offset(true)<=4_166_667);
+    }
+
     @Test public void steadyAndLegacyFramesNeverDoubleDraw() {
         VideoPacer p = new VideoPacer();
         long start = 1_000_000_000L;

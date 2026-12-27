@@ -28,7 +28,7 @@ struct aaudio {
     int burst, replacement, fading;
     int64_t last_input_ms, recover_until_ms;
     int64_t report_ms;
-    int longest_gap_ms, lost, concealed, skipped;
+    int longest_gap_ms, lost, concealed, skipped, edges, previous_frames;
 #ifndef NDEBUG
     atomic_int test_filled, test_skipped, test_xruns, test_lead, test_burst;
 #endif
@@ -309,18 +309,18 @@ static void *playback(void *opaque)
         ctx->count-=n;
         int64_t now = now_ms();
         int report = now-ctx->report_ms >= 5000;
-        int gap = ctx->longest_gap_ms, lost = ctx->lost;
+        int gap = ctx->longest_gap_ms, lost = ctx->lost, edges = ctx->edges;
         if (report) {
             ctx->report_ms=now;
-            ctx->longest_gap_ms=ctx->lost=0;
+            ctx->longest_gap_ms=ctx->lost=ctx->edges=0;
         }
         pthread_mutex_unlock(&ctx->lock);
         if (port==atomic_load(&preferred_port)) output(ctx,pcm,n,port,dropped);
         int ahead = ctx->stream ? ready_frames(ctx) : 0;
         if (report && ctx->stream) {
             __android_log_print(ANDROID_LOG_DEBUG,TAG,
-                "maxGapMs=%d burst=%d ready=%d underruns=%d overflow=%d filled=%d retired=%d",
-                gap,ctx->burst,ahead,ctx->xruns,lost,ctx->concealed,ctx->skipped);
+                "maxGapMs=%d burst=%d ready=%d underruns=%d overflow=%d filled=%d retired=%d edges=%d",
+                gap,ctx->burst,ahead,ctx->xruns,lost,ctx->concealed,ctx->skipped,edges);
             ctx->concealed=ctx->skipped=0;
         }
     }
@@ -381,6 +381,7 @@ void aaudio_play(int16_t *pcm, uint32_t frames, void *opaque)
     int port=atomic_load(&preferred_port);
     if (port!=ctx->queued_port) {
         ctx->queued_port=port;
+        ctx->previous_frames=0;
         ctx->count=0;
         ctx->discontinuity=0;
     }
@@ -389,6 +390,9 @@ void aaudio_play(int16_t *pcm, uint32_t frames, void *opaque)
     if (first>(int)frames) first=(int)frames;
     memcpy(ctx->queue+tail*2,pcm,first*2*sizeof(int16_t));
     memcpy(ctx->queue,pcm+first*2,(frames-first)*2*sizeof(int16_t));
+    if (ctx->previous_frames>=9 && frames>=48 && frames<=QUEUE_FRAMES-9 && gap<100)
+        ctx->edges+=smooth_packet_edge(ctx->queue,QUEUE_FRAMES,tail);
+    ctx->previous_frames=(int)frames;
     ctx->count+=(int)frames;
     if (ctx->count>QUEUE_FRAMES) {
         ctx->lost += ctx->count-QUEUE_FRAMES;
@@ -409,6 +413,16 @@ static int check_continuity(void)
     for (int i=0;i<HISTORY;i++) {
         wave[2*i]=(int16_t)(12000-250*abs((i%192)-96));
         wave[2*i+1]=-wave[2*i];
+    }
+    // A continuous ramp stays unchanged. Check a discontinuity that
+    // spans the ring wrap, and preserve the clean right channel.
+    if (smooth_packet_edge(wave,HISTORY,192)) return 0;
+    int16_t edge[128*2]={0};
+    for (int i=0;i<60;i++) edge[2*((120+i)%128)]=30000;
+    if (!smooth_packet_edge(edge,128,120) || edge[240]>100 || edge[78]!=30000) return 0;
+    for (int i=0;i<48;i++) {
+        int k=(120+i)%128;
+        if (edge[2*k+1] || abs(edge[2*k]-edge[2*((k+127)%128)])>1000) return 0;
     }
     remember(&h,wave,HISTORY);
     bridge_gap(&h,patch,960);

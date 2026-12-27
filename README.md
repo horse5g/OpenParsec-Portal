@@ -2,7 +2,7 @@
 
 An unofficial Android client for streaming a Parsec host to a **PlayStation Portal**. This fork of [OpenParsec for Android](https://github.com/nomadsgalaxy/OpenParsec) adds support for the Portal’s built-in controls, wired audio and optional DualSense adaptive triggers.
 
-**Current source** · `0.2.1-portal.11` · Android ARM64 · `com.psportal.openparsec`
+**Current source** · `0.2.1-portal.12` · Android ARM64 · `com.psportal.openparsec`
 
 You’ll need a Portal that can already install Android apps and a PC set up as a Parsec host. The project includes the Android client and an optional Windows x64 helper. Portal Tools is a separate companion app.
 
@@ -19,6 +19,19 @@ The menu draws moving gradients and particles directly on the device.
 The animated background stays out of the live video. Open **Settings**
 to browse categories on the left and change their options on the right.
 
+## Try the experimental renderer
+
+In **Settings → Graphics**, turn on **Experimental Renderer** and leave
+**Low Latency Video** on. Disconnect and start a new session to switch
+renderers. The standard renderer remains the default. For comparison, play
+the same scene with each renderer and enable **Show Performance Stats**.
+The overlay identifies the standard path as GL and the experimental path
+as EGL. An initialization failure returns to GL and clears the preference.
+
+**Settings → Stream controls → Low Latency Wi-Fi** asks Android to
+prioritize latency while streaming. It defaults to on from Android 10 and
+may use more power. It releases the request on pause or disconnect.
+
 ## What changed
 
 | Feature | How to use it |
@@ -31,6 +44,7 @@ to browse categories on the left and change their options on the right.
 | Session menu | Press the Portal’s **mic-mute** button during a session, even with the controls hidden. Navigate with the D-pad or left stick, select with Cross, and close with Circle or mic-mute. |
 | Hide UI | Choose **Hide UI** in the session menu. Choose **Show UI**, swipe inward from either side or press Back once to restore the controls. A four-finger tap also restores and resets the overlays. |
 | Headphone routing | The client prefers the wired jack, then an external USB audio device, then Android’s default output. It skips the internal controller and PlayStation Link adapter when selecting USB headphones. |
+| Packet transitions | The mixer checks for unusually large amplitude jumps between audio packets and smooths the affected channel over 1 ms. Buffer capacity and playback rate are unchanged. |
 | Audio recovery | The player uses Android’s regular mixer and a dedicated playback thread. It fades short gaps, discards stale catch-up samples when the mixer is full and reopens playback after repeated write timeouts. |
 | Fine volume | With Portal Tools, use **Quick Controls → OpenParsec Volume** or the stream slider in the shade. There are 64 gain steps plus mute. Hardware buttons still change Android media volume. |
 

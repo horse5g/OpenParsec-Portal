@@ -106,6 +106,10 @@ public final class SettingsPanel {
         graphics.addView(rowToggle(a, "Low Latency Video",
                 s.lowLatency(), s::lowLatency));
         addDivider(a, graphics);
+        graphics.addView(rowToggle(a, "Experimental Renderer",
+                s.experimentalRenderer(), s::experimentalRenderer));
+        graphics.addView(rowNote(a,"Applies on the next session. Uses adaptive timing with Low Latency Video."));
+        addDivider(a, graphics);
         graphics.addView(rowToggle(a, "Force Software Decoder",
                 s.decoderCompatibility(), s::decoderCompatibility));
         addDivider(a, graphics);
@@ -130,6 +134,11 @@ public final class SettingsPanel {
 
         // Misc
         LinearLayout misc = catCard(a);
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            misc.addView(rowToggle(a, "Low Latency Wi-Fi", s.wifiLatency(), s::wifiLatency));
+            misc.addView(rowNote(a, "Only while streaming. May use more battery."));
+            addDivider(a, misc);
+        }
         misc.addView(rowToggle(a, "Never Show Overlay", s.noOverlay(), s::noOverlay));
         addDivider(a, misc);
         misc.addView(rowToggle(a, "Hide Status Bar", s.hideStatusBar(), s::hideStatusBar));
