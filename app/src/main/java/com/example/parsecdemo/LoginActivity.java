@@ -100,11 +100,13 @@ public class LoginActivity extends AppCompatActivity {
         scroll.addView(outer);
         root.addView(scroll,-1,-1);
         TextView test=ConsoleUi.text(this,"Test controller",15,ConsoleUi.WHITE);
-        test.setGravity(Gravity.CENTER);
-        test.setBackground(ConsoleUi.states(this,0x24273752,32));
+        test.setGravity(Gravity.CENTER_VERTICAL);
+        ConsoleUi.leading(test,R.drawable.ic_console_pad,22,ConsoleUi.WHITE,10);
+        test.setPadding(dp(19),0,dp(12),0);
+        test.setBackground(ConsoleUi.states(this,0x88324460,32));
         ConsoleUi.interactive(test);
         test.setOnClickListener(v -> startActivity(new Intent(this,ControllerCheckActivity.class)));
-        FrameLayout.LayoutParams testLp=new FrameLayout.LayoutParams(dp(156),dp(46),Gravity.TOP|Gravity.END);
+        FrameLayout.LayoutParams testLp=new FrameLayout.LayoutParams(dp(177),dp(46),Gravity.TOP|Gravity.END);
         testLp.topMargin=dp(18); testLp.rightMargin=side;
         root.addView(test,testLp);
         setContentView(root);
@@ -113,9 +115,11 @@ public class LoginActivity extends AppCompatActivity {
 
     private void styleInput(TextInputLayout layout,TextInputEditText field) {
         field.setTextColor(ConsoleUi.WHITE);
-        layout.setBoxBackgroundColor(0x48121c2c);
+        field.setBackground(null);
+        field.setPadding(dp(16),dp(17),dp(16),dp(15));
+        layout.setBoxBackgroundColor(0x880e1c33);
         android.content.res.ColorStateList colors=new android.content.res.ColorStateList(
-            new int[][]{{android.R.attr.state_focused},{}},new int[]{ConsoleUi.WHITE,ConsoleUi.SOFT});
+            new int[][]{{android.R.attr.state_focused},{}},new int[]{ConsoleUi.BLUE,ConsoleUi.SOFT});
         layout.setBoxStrokeColorStateList(colors);
         layout.setDefaultHintTextColor(colors);
         layout.setHintTextColor(colors);
@@ -185,7 +189,7 @@ public class LoginActivity extends AppCompatActivity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
-        box.setBackground(ConsoleUi.shape(this,0xff142137,18,0x36ffffff));
+        box.setBackground(ConsoleUi.panel(this));
         int p = dp(28);
         box.setPadding(p, p, p, p);
 

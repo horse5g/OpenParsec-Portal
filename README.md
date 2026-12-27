@@ -2,15 +2,27 @@
 
 An unofficial Android client for streaming a Parsec host to a **PlayStation Portal**. This fork of [OpenParsec for Android](https://github.com/nomadsgalaxy/OpenParsec) adds support for the Portal’s built-in controls, wired audio and optional DualSense adaptive triggers.
 
-**Current source** · `0.2.1-portal.12` · Android ARM64 · `com.psportal.openparsec`
+**Current source** · `0.2.1-portal.13` · Android ARM64 · `com.psportal.openparsec`
 
 You’ll need a Portal that can already install Android apps and a PC set up as a Parsec host. The project includes the Android client and an optional Windows x64 helper. Portal Tools is a separate companion app.
+
+## Downloads
+
+Get the [latest release](https://github.com/horse5g/OpenParsec-Portal/releases/latest).
+
+- Install **OpenParsec-Portal.apk** on the Portal. It uses the same certificate as previous Portal builds.
+- For optional DualSense passthrough, run **PortalDualSense.exe** on the Windows x64 gaming PC. **PortalDualSense-win-x64.zip** includes the same executable, instructions, licenses and source.
+- Compare the download with **SHA256SUMS** using `Get-FileHash .\OpenParsec-Portal.apk` or `sha256sum OpenParsec-Portal.apk`.
 
 ## Navigate the launcher
 
 Choose a computer in the horizontal row with the D-pad or touch. Press Cross
 on the selected tile or choose **Connect** to start streaming. The **•••**
 button shows the computer owner, last refresh time and stream settings.
+Tapping a PC tile or starting a connection moves that PC to the front.
+Browsing with the D-pad keeps the row still. The last 32 PC IDs stay on
+this device across restarts and clear on sign-out. Unused PCs appear
+after recent ones, with online PCs first.
 The tiles after the divider open the controller test, DualSense pairing
 and graphics settings. L1 and R1 switch between Computers and Friends.
 Use Circle to back out of a panel.
@@ -63,7 +75,7 @@ Standard input and automatic headphone selection work without the Windows helper
 
 This mode needs a Windows x64 host, a private LAN and a compatible Portal with read/write access to `/dev/dualsense`. The helper uses [libVIIPER](https://github.com/DualSenseClient/VIIPER/tree/v1.0.1) and the [usbip-win2 driver](https://github.com/vadimgrn/usbip-win2/releases/tag/v.0.9.8.1).
 
-1. Build the helper below and follow the [driver and pairing instructions](host/README.txt).
+1. Download the helper from the release or build it below and follow the [driver and pairing instructions](host/README.txt).
 2. On the Portal, open **Settings → Controller → DualSense passthrough → Pair PC**. Start `PortalDualSense.exe` on the gaming PC and enter the address shown on the Portal.
 3. Compare all three code groups and confirm on both devices only if they match. Enable **Use in games** and leave the helper running. Later launches reconnect automatically. Use `--address` if the Portal’s IP changes.
 
@@ -72,6 +84,21 @@ This mode needs a Windows x64 host, a private LAN and a compatible Portal with r
 While linked, the app suspends the standard gamepad and touch pad to prevent duplicate input. Standard input resumes if the helper disconnects. The helper stays paired to one PC independently of Parsec host selection. **Turn off passthrough before streaming another PC.** Keep the connection on a trusted LAN and do not forward TCP port 48627.
 
 Adaptive triggers depend on game support. HD haptics, controller audio and light effects are outside the scope of this bridge. The simulated USB test exercises trigger feedback. Check driver attachment and game compatibility on your own host.
+
+## Automated builds
+
+[GitHub Actions](https://github.com/horse5g/OpenParsec-Portal/actions/workflows/release.yml)
+runs the Android unit tests and Windows helper self-check on pull requests,
+main and version tags. Download **portal-windows** for the helper.
+Pull requests get the separate **android-testbuild** APK. Trusted main and
+version tag runs also produce the signed **portal-android** artifact.
+
+The signing job uses the `portal-signing` environment restricted to main
+and `v*` tags. Only the signing step receives `PORTAL_KEYSTORE_B64` and
+`PORTAL_KEYSTORE_PASSWORD`. It verifies the package ID and pinned certificate
+before uploading the APK. Keep signing files out of the repository.
+To publish, push a tag matching `v` followed by the Android version name
+from a tested commit. Both platforms must pass before publication.
 
 ## Build from source
 

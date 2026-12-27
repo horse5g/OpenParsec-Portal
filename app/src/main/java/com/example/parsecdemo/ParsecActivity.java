@@ -347,12 +347,12 @@ public class ParsecActivity extends Activity {
 
     private void buildSessionFab() {
         List<SessionFab.Item> items = new ArrayList<>();
-        items.add(new SessionFab.Item("Settings", () -> openSettings()));
-        items.add(new SessionFab.Item(uiHidden?"Show UI":"Hide UI", ()->{
+        items.add(new SessionFab.Item(R.drawable.ic_settings,"Settings", () -> openSettings()));
+        items.add(new SessionFab.Item(R.drawable.ic_console_eye,uiHidden?"Show UI":"Hide UI", ()->{
             if(uiHidden)revealSessionUi(); else hideSessionUi();
         }));
         // Label reflects the CURRENT mode; tapping toggles to the other mode.
-        items.add(new SessionFab.Item(
+        items.add(new SessionFab.Item(R.drawable.ic_console_pointer,
                 settings.isTouchpadMode() ? "Mouse: Touchpad" : "Mouse: Direct",
                 () -> {
                     String next = settings.isTouchpadMode()
@@ -363,15 +363,15 @@ public class ParsecActivity extends Activity {
                     buildSessionFab();
                 }));
         // Ctrl+Alt+Del — buried in the menu so it isn't fired by accident
-        items.add(new SessionFab.Item("Ctrl+Alt+Del", this::sendCtrlAltDel));
-        items.add(new SessionFab.Item(
+        items.add(new SessionFab.Item(R.drawable.ic_keyboard,"Ctrl+Alt+Del", this::sendCtrlAltDel));
+        items.add(new SessionFab.Item(R.drawable.ic_console_pad,
                 virtualGamepad != null ? "Hide gamepad" : "Show gamepad",
                 this::toggleVirtualGamepad));
         // Zoom is opt-in. When the toggle is OFF, pinch falls through to the
         // regular touch handler so the host receives a normal trackpad-style
         // scroll. Toggle ON to enable view-level pinch/pan without touching
         // the host stream.
-        items.add(new SessionFab.Item(
+        items.add(new SessionFab.Item(R.drawable.ic_console_zoom,
                 surface != null && surface.isZoomEnabled() ? "Zoom: On" : "Zoom: Off",
                 () -> {
                     if (surface == null) return;
@@ -380,9 +380,9 @@ public class ParsecActivity extends Activity {
                 }));
         // Push the phone's clipboard to the host (best-effort: depends on the
         // host honoring the user-data clipboard id).
-        items.add(new SessionFab.Item("Paste to host", this::sendClipboardToHost));
-        items.add(new SessionFab.Item("Reconnect", this::reconnectSession));
-        items.add(new SessionFab.Item("Disconnect", true, this::finish));
+        items.add(new SessionFab.Item(R.drawable.ic_console_paste,"Paste to host", this::sendClipboardToHost));
+        items.add(new SessionFab.Item(R.drawable.ic_refresh,"Reconnect", this::reconnectSession));
+        items.add(new SessionFab.Item(R.drawable.ic_console_power,"Disconnect", true, this::finish));
 
         if (fab == null) fab = new SessionFab(this, root, items);
         else fab.updateItems(items);

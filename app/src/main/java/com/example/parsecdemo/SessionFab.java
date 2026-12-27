@@ -30,15 +30,17 @@ public final class SessionFab {
     public interface MenuItemAction { void run(); }
 
     public static final class Item {
+        public final int icon;
         public final String label;
         public final MenuItemAction action;
         public final boolean highlight;
-        public Item(String label, boolean highlight, MenuItemAction action) {
+        public Item(int icon, String label, boolean highlight, MenuItemAction action) {
+            this.icon = icon;
             this.label = label;
             this.highlight = highlight;
             this.action = action;
         }
-        public Item(String label, MenuItemAction action) { this(label, false, action); }
+        public Item(int icon, String label, MenuItemAction action) { this(icon, label, false, action); }
     }
 
     private final Activity activity;
@@ -130,6 +132,7 @@ public final class SessionFab {
             fab.setY(root.getHeight() / 3f);
         });
 
+        fab.setOnClickListener(v->toggleMenu());
         fab.setOnTouchListener((v, ev) -> onFabTouch(ev));
     }
 
@@ -214,7 +217,7 @@ public final class SessionFab {
             case MotionEvent.ACTION_UP: {
                 long dt = System.currentTimeMillis() - downTimeMs;
                 if (!dragging && dt < 400) {
-                    toggleMenu();
+                    fab.performClick();
                 } else {
                     snapToNearestEdge();
                 }
@@ -257,9 +260,15 @@ public final class SessionFab {
             t.setBackground(ConsoleUi.states(activity,0,9));
             t.setDefaultFocusHighlightEnabled(false);
             t.setTextColor(color);
+            ConsoleUi.leading(t,it.icon,20,it.highlight?color:ConsoleUi.BLUE,15);
+            t.setGravity(Gravity.CENTER_VERTICAL);
+            t.setMinHeight(dp(46));
+            t.setMinWidth(dp(226));
+            int index=list.getChildCount();
+            t.setOnFocusChangeListener((v,focused)->{if(focused) menuIndex=index;});
             t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            int ip = dp(12);
+            int ip = dp(9);
             int iph = dp(20);
             t.setPadding(iph, ip, iph, ip);
             t.setClickable(true);
@@ -273,17 +282,11 @@ public final class SessionFab {
             list.addView(t, ilp);
         }
 
-        // Wrap the list in a plain FrameLayout with a rounded background to
-        // match the rendering primitives used by the FAB and DebugGrid.
-        FrameLayout menuContainer = new FrameLayout(activity);
-        GradientDrawable menuBg = new GradientDrawable();
-        menuBg.setShape(GradientDrawable.RECTANGLE);
-        menuBg.setColor(0xf4111c2e);
-        menuBg.setStroke(dp(1),0x46d6e8ff);
-        menuBg.setCornerRadius(dp(14));
-        menuContainer.setBackground(menuBg);
+        android.widget.ScrollView menuContainer = new android.widget.ScrollView(activity);
+        menuContainer.setBackground(ConsoleUi.panel(activity));
+        menuContainer.setClipToOutline(true);
         menuContainer.addView(list, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         // Catch outside taps before the stream or virtual pad sees them.
         scrim = new View(activity);
         scrim.setBackgroundColor(0x38010713);
@@ -294,8 +297,10 @@ public final class SessionFab {
         fab.bringToFront();
         menuContainer.setClickable(true);
         menu = menuContainer;
-        root.addView(menu, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        FrameLayout.LayoutParams bounds=new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bounds.bottomMargin=dp(24);
+        root.addView(menu,bounds);
 
         menu.getViewTreeObserver().addOnGlobalLayoutListener(
             new android.view.ViewTreeObserver.OnGlobalLayoutListener() {

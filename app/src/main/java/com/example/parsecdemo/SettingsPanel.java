@@ -53,7 +53,7 @@ public final class SettingsPanel {
         line.leftMargin=line.rightMargin=dp(a,small?11:31);
         split.addView(separator,line);
         ScrollView right=new ScrollView(a);
-        right.setVerticalScrollBarEnabled(false);
+        right.setScrollbarFadingEnabled(false);
         split.addView(right,new LinearLayout.LayoutParams(0,F,1));
         LinearLayout page=catCard(a);
         right.addView(page,F,W);
@@ -97,18 +97,17 @@ public final class SettingsPanel {
                 new String[]{"Auto", "120 Hz", "60 Hz", "30 Hz"},
                 new int[]{0, 120, 60, 30},
                 s.preferredFps(), s::preferredFps));
-        addDivider(a, graphics);
         // Honest note: resolution/refresh only apply when you're the owner of
         // the host PC connecting first (i.e. streaming your own machine).
         graphics.addView(rowNote(a,
-                "These settings apply when you connect to your own PC first."));
+                "Resolution and refresh rate apply when you’re the first to connect to your own PC."));
         addDivider(a, graphics);
         graphics.addView(rowToggle(a, "Low Latency Video",
                 s.lowLatency(), s::lowLatency));
         addDivider(a, graphics);
         graphics.addView(rowToggle(a, "Experimental Renderer",
                 s.experimentalRenderer(), s::experimentalRenderer));
-        graphics.addView(rowNote(a,"Applies on the next session. Uses adaptive timing with Low Latency Video."));
+        graphics.addView(rowNote(a,"Uses adaptive timing with Low Latency Video. Takes effect on reconnect."));
         addDivider(a, graphics);
         graphics.addView(rowToggle(a, "Force Software Decoder",
                 s.decoderCompatibility(), s::decoderCompatibility));
@@ -151,11 +150,14 @@ public final class SettingsPanel {
 
         about.addView(rowNote(a,"Android port by NomadsGalaxy  ·  Based on OpenParsec by hugeBlack"));
         String[] names={"Controller","Mouse and touch","Graphics","Appearance","Stream controls","About"};
+        int[] icons={R.drawable.ic_console_pad,R.drawable.ic_console_pointer,R.drawable.ic_console_display,
+                R.drawable.ic_console_theme,R.drawable.ic_console_sliders,R.drawable.ic_console_info};
         LinearLayout[] sections={controller,interact,graphics,appearance,misc,about};
         for(int i=0;i<names.length;i++) {
             final int section=i;
             TextView tab=text(a,names[i],small?14:17,WHITE);
             tab.setPadding(dp(a,14),0,dp(a,10),0);
+            if(!small) leading(tab,icons[i],21,WHITE,13);
             tab.setBackground(states(a,0,8));
             tab.setDefaultFocusHighlightEnabled(false);
             tab.setFocusable(true);
@@ -208,8 +210,7 @@ public final class SettingsPanel {
 
     private static void addDivider(Context a, LinearLayout parent) {
         View v = new View(a);
-        v.setBackgroundColor(MaterialUi.color(a,
-                com.google.android.material.R.attr.colorOutlineVariant));
+        v.setBackgroundColor(0x30ccdeff);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 1);
         lp.leftMargin = dp(a, 16);
@@ -276,7 +277,7 @@ public final class SettingsPanel {
         row.setOnClickListener(v->{
             Sheet dialog=new Sheet(a);
             LinearLayout panel=catCard(a);
-            panel.setBackground(shape(a,0xfc121e32,18,0x4eafc9fa));
+            panel.setBackground(panel(a));
             int p=dp(a,18);
             panel.setPadding(p,p,p,p);
             TextView heading=text(a,label,21,WHITE);
@@ -374,6 +375,8 @@ public final class SettingsPanel {
 
     private static View rowToggle(Context a, String label, boolean current, final BoolSetter onSet) {
         LinearLayout row = row(a, label);
+        row.setPadding(dp(a,16),dp(a,3),dp(a,16),dp(a,3));
+        row.setMinimumHeight(dp(a,54));
         final MaterialSwitch sw = new MaterialSwitch(a);
         sw.setChecked(current);
         sw.setTrackTintList(new ColorStateList(new int[][]{{android.R.attr.state_checked},{}},

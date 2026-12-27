@@ -34,11 +34,26 @@ final class ConsoleUi {
         if(line!=0) g.setStroke(dp(c,1.4f),line);
         return g;
     }
+    static void leading(TextView label,int res,int size,int color,int gap) {
+        Context c=label.getContext();
+        Drawable glyph=c.getDrawable(res).mutate();
+        glyph.setTint(color);
+        glyph.setBounds(0,0,dp(c,size),dp(c,size));
+        label.setCompoundDrawablesRelative(glyph,null,null,null);
+        label.setCompoundDrawablePadding(dp(c,gap));
+    }
+    static GradientDrawable panel(Context c) {
+        GradientDrawable g=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{0xfc233955,0xfc12213a,0xfc0d1527});
+        g.setCornerRadius(dp(c,18));
+        g.setStroke(dp(c,1),0x55c4deff);
+        return g;
+    }
     static StateListDrawable states(Context c,int normal,float radius) {
         StateListDrawable s=new StateListDrawable();
         s.addState(new int[]{android.R.attr.state_pressed},shape(c,0x55b6ddff,radius,WHITE));
-        s.addState(new int[]{android.R.attr.state_focused},shape(c,0x28ffffff,radius,0xe7ecf8ff));
-        s.addState(new int[]{android.R.attr.state_selected},shape(c,0x22ffffff,radius,0x40ffffff));
+        s.addState(new int[]{android.R.attr.state_focused},shape(c,0x374685c6,radius,0xf5e6f5ff));
+        s.addState(new int[]{android.R.attr.state_selected},shape(c,0x263f94ee,radius,0x488aceff));
         s.addState(new int[0],shape(c,normal,radius,0));
         s.setEnterFadeDuration(100);
         return s;
@@ -155,7 +170,7 @@ final class ConsoleUi {
         void prompt(String title,String message,View extra,String action,Runnable onConfirm) {
             LinearLayout panel=new LinearLayout(activity);
             panel.setOrientation(LinearLayout.VERTICAL);
-            panel.setBackground(shape(activity,0xfc101d33,18,0x46c4daff));
+            panel.setBackground(panel(activity));
             int pad=dp(activity,26);
             panel.setPadding(pad,pad,pad,pad);
             panel.addView(text(activity,title,22,WHITE),F,W);
@@ -233,7 +248,7 @@ final class ConsoleUi {
         }
         @Override protected void onDraw(Canvas c) {
             c.save(); c.scale(getWidth()/100f,getHeight()/100f);
-            p.setStyle(Paint.Style.FILL); p.setShader(tint);
+            p.setStyle(Paint.Style.FILL); p.setColor(WHITE); p.setShader(tint);
             c.drawRoundRect(body,15,15,p);
             c.save(); c.clipPath(clip);
             p.setShader(shine); c.drawRect(body,p); p.setShader(null);
@@ -255,11 +270,12 @@ final class ConsoleUi {
                 c.drawPath(pad,p);c.drawLine(32,47,42,47,p);c.drawLine(37,42,37,52,p);
                 p.setStyle(Paint.Style.FILL); c.drawCircle(61,49,2.5f,p);c.drawCircle(66,44,2.5f,p);
             } else if(kind==LINK) {
-                c.rotate(-42,50,50);
+                c.save(); c.rotate(-42,50,50);
                 c.drawArc(22,39,45,61,90,180,false,p);
                 c.drawLine(33,39,44,39,p);c.drawLine(33,61,44,61,p);
                 c.drawArc(55,39,78,61,-90,180,false,p);
                 c.drawLine(56,39,67,39,p);c.drawLine(56,61,67,61,p);c.drawLine(40,50,60,50,p);
+                c.restore();
             } else if(kind==GRAPHICS) {
                 for(int y=34;y<70;y+=16) {
                     int x=y==50?61:40;
@@ -271,6 +287,11 @@ final class ConsoleUi {
             }
             if(isSelected()) {
                 p.setStyle(Paint.Style.STROKE);
+                if(isFocused()) {
+                    p.setColor(0x6692dbff);
+                    p.setStrokeWidth(5.2f);
+                    c.drawRoundRect(2.6f,2.6f,97.4f,97.4f,17.4f,17.4f,p);
+                }
                 p.setColor(isFocused()?WHITE:0xb0dceaff);
                 float pulse=0;
                 if(isFocused() && android.animation.ValueAnimator.areAnimatorsEnabled()) {

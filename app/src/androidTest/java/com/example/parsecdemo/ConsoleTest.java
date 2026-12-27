@@ -91,6 +91,32 @@ public class ConsoleTest {
             assertNull(find(root,"Close"));
         } finally {i.runOnMainSync(a::finish);}
     }
+    @Test public void recentComputers() throws Exception {
+        HostListActivity a=launch(HostListActivity.class);
+        Settings settings=new Settings(a);
+        List<ParsecApi.Host> pcs=Arrays.asList(
+                new ParsecApi.Host("one","Desktop","",true),
+                new ParsecApi.Host("two","Studio","",true),
+                new ParsecApi.Host("three","Travel","",false));
+        View root=a.getWindow().getDecorView();
+        try {
+            i.runOnMainSync(()->{
+                settings.clearSession();
+                a.showHosts(pcs);
+                find(root,"Studio, online").performClick();
+                assertTrue(find(root,"Studio, online").isSelected());
+                find(root,"Travel, offline").performClick();
+                assertEquals(Arrays.asList("three","two"),new Settings(a).recentPeers());
+                a.showHosts(pcs);
+                View first=find(root,"Travel, offline");
+                ViewGroup row=(ViewGroup)first.getParent();
+                assertSame(first,row.getChildAt(0));
+                assertSame(find(root,"Studio, online"),row.getChildAt(1));
+                find(root,"Studio, online").performClick();
+                assertEquals(Arrays.asList("two","three"),settings.recentPeers());
+            });
+        } finally {i.runOnMainSync(()->{settings.clearSession(); a.finish();});}
+    }
     @Test public void controls() throws Exception {
         ControllerCheckActivity a=launch(ControllerCheckActivity.class);
         try {shot(a,"controller");} finally {i.runOnMainSync(a::finish);}

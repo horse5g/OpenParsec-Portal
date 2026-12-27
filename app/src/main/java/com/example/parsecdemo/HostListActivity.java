@@ -22,7 +22,22 @@ public class HostListActivity extends AppCompatActivity {
     private HorizontalScrollView shelf;
     private ScrollView social;
     private TextView computers, friends, state, name, detail, action, count;
-    private TextView more;
+    private TextView more, battery;
+    private int batteryPercent;
+    private final android.content.BroadcastReceiver power=new android.content.BroadcastReceiver() {
+        @Override public void onReceive(Context context,Intent intent) {
+            int level=intent.getIntExtra(BatteryManager.EXTRA_LEVEL,-1);
+            int scale=intent.getIntExtra(BatteryManager.EXTRA_SCALE,0);
+            if(level<0 || scale<=0) return;
+            int percent=Math.round(100f*level/scale);
+            boolean charging=intent.getIntExtra(BatteryManager.EXTRA_PLUGGED,0)!=0;
+            batteryPercent=percent;
+            battery.setText(percent+"%");
+            battery.setContentDescription("Battery "+percent+"%"+(charging?", plugged in":""));
+            battery.setTextColor(charging?0xff8ef2c2:percent<=15?0xffffae99:WHITE);
+            battery.invalidate();
+        }
+    };
     private ImageView refresh;
     private final ArrayList<Tile> tiles=new ArrayList<>();
     private List<ParsecApi.Host> hosts=Collections.emptyList();
@@ -54,7 +69,19 @@ public class HostListActivity extends AppCompatActivity {
     }
     private void spacer(LinearLayout l) { l.addView(new Space(this),new LinearLayout.LayoutParams(0,0,1)); }
     private TextView tab(String title,boolean isSocial) {
-        TextView v=label(title,21,WHITE); v.setGravity(Gravity.CENTER);
+        TextView v=new TextView(this) {
+            final android.graphics.Paint paint=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            @Override protected void onDraw(android.graphics.Canvas canvas) {
+                super.onDraw(canvas);
+                if(socialOpen!=isSocial) return;
+                float x=getWidth()/2f, y=getHeight()-d(4);
+                paint.setColor(BLUE);
+                canvas.drawRoundRect(x-d(15),y-d(1),x+d(15),y+d(1),d(1),d(1),paint);
+            }
+        };
+        v.setText(title);
+        v.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,d(21));
+        v.setGravity(Gravity.CENTER);
         interactive(v); v.setBackground(states(this,0,10));
         v.setOnClickListener(b->switchTab(isSocial));
         top.addView(v,d(isSocial?97:137),d(44));
@@ -83,6 +110,31 @@ public class HostListActivity extends AppCompatActivity {
         top.addView(icon(this,R.drawable.ic_settings,10,"Settings",()->openSettings(0)),d(44),d(44));
         gap(top,10);
         top.addView(icon(this,R.drawable.ic_logout,11,"Log out",this::confirmLogout),d(44),d(44));
+        if(m.widthPixels>=d(820)) {
+            gap(top,14);
+            View divider=new View(this);
+            divider.setBackgroundColor(0x55ffffff);
+            top.addView(divider,d(1),d(22));
+            gap(top,24);
+            battery=new TextView(this) {
+                final android.graphics.Paint paint=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+                @Override protected void onDraw(android.graphics.Canvas canvas) {
+                    super.onDraw(canvas);
+                    float y=getHeight()/2f;
+                    paint.setColor(getCurrentTextColor());
+                    paint.setStyle(android.graphics.Paint.Style.STROKE);
+                    paint.setStrokeWidth(d(1.5f));
+                    canvas.drawRoundRect(d(1),y-d(6),d(23),y+d(6),d(2),d(2),paint);
+                    paint.setStyle(android.graphics.Paint.Style.FILL);
+                    canvas.drawRect(d(25),y-d(2),d(27),y+d(2),paint);
+                    canvas.drawRect(d(4),y-d(3),d(4)+d(16)*batteryPercent/100f,y+d(3),paint);
+                }
+            };
+            battery.setPadding(d(35),0,0,0);
+            battery.setGravity(Gravity.CENTER_VERTICAL);
+            battery.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,d(16));
+            top.addView(battery,W,d(44));
+        }
         gap(top,22);
         TextClock clock=new TextClock(this);
         clock.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,d(19));
@@ -101,10 +153,12 @@ public class HostListActivity extends AppCompatActivity {
         spacer(lounge);
         hero=column(); hero.setPadding(side,0,side,0);
         state=label("",15,SOFT);
+        state.setLetterSpacing(.045f);
         hero.addView(state,W,d(27));
         name=label("",50,WHITE); name.setSingleLine(); name.setEllipsize(TextUtils.TruncateAt.END);
         name.setTypeface(Typeface.create("sans-serif-light",0));
         name.setAutoSizeTextTypeUniformWithConfiguration(d(22),d(50),2,android.util.TypedValue.COMPLEX_UNIT_PX);
+        name.setShadowLayer(d(8),0,d(2),0x66000614);
         hero.addView(name,Math.min(m.widthPixels-side*2,d(656)),d(74));
         detail=label("",16,0xffd3dff2); detail.setMaxLines(2);
         hero.addView(detail,Math.min(m.widthPixels-side*2,d(620)),d(40));
@@ -159,6 +213,7 @@ public class HostListActivity extends AppCompatActivity {
     }
 
     private void styleTabs() {
+        computers.invalidate(); friends.invalidate();
         computers.setTextColor(socialOpen?0x99ffffff:WHITE);
         friends.setTextColor(socialOpen?WHITE:0x99ffffff);
         computers.setTypeface(Typeface.create(socialOpen?"sans-serif-light":"sans-serif-medium",0));
@@ -184,8 +239,10 @@ public class HostListActivity extends AppCompatActivity {
         tile.setContentDescription(title);
         tile.setOnFocusChangeListener((v,f)->{if(f) select(pos);});
         tile.setOnClickListener(v->{
-            if(pos!=selected) { select(pos); tile.requestFocusFromTouch(); }
-            else if(primary!=null) primary.run();
+            boolean activate=pos==selected;
+            if(!activate) { select(pos); tile.requestFocusFromTouch(); }
+            if(type==PC) promote(hosts.get(pos));
+            if(activate && primary!=null) primary.run();
         });
         rail.addView(tile,d(111),d(111));
         tiles.add(tile);
@@ -204,10 +261,23 @@ public class HostListActivity extends AppCompatActivity {
     }
     private String title(ParsecApi.Host h) { return h.name.isEmpty()?"Unnamed PC":h.name; }
 
+    private void promote(ParsecApi.Host host) {
+        if(TextUtils.isEmpty(host.peerId)) return;
+        settings.touchPeer(host.peerId);
+        if(selected!=0) {
+            showHosts(hosts);
+            shelf.scrollTo(0,0);
+        }
+    }
+
     void showHosts(List<ParsecApi.Host> list) {
         String previous=selected<hosts.size()?hosts.get(selected).peerId:null;
         hosts=new ArrayList<>(list);
-        hosts.sort((a,b)->Boolean.compare(b.online,a.online));
+        List<String> recent=settings.recentPeers();
+        hosts.sort(Comparator.comparingInt((ParsecApi.Host h)->{
+            int rank=recent.indexOf(h.peerId);
+            return rank<0?recent.size():rank;
+        }).thenComparing(h->!h.online));
         selected=0;
         rail.removeAllViews(); tiles.clear();
         for(int i=0;i<hosts.size();i++) {
@@ -235,6 +305,7 @@ public class HostListActivity extends AppCompatActivity {
         backdrop.tone(t.kind==LINK?.15f:t.kind==GRAPHICS?1f:t.kind==PAD?.58f:
                 t.kind==PC && selected%3!=0?.6f:0);
         more.setVisibility(t.kind==PC?View.VISIBLE:View.GONE);
+        detail.setCompoundDrawablesRelative(null,null,null,null);
         state.setTextColor(SOFT);
         switch(t.kind) {
             case PC:
@@ -243,6 +314,7 @@ public class HostListActivity extends AppCompatActivity {
                 state.setTextColor(ready?0xff8ef2c2:SOFT);
                 state.setText(ready?"●   Online":h.online?"●   Unavailable":"●   Offline");
                 name.setText(title(h));
+                if(ready) leading(detail,R.drawable.ic_console_display,19,BLUE,10);
                 int fps=settings.configRefreshRate(),height=settings.configResolutionY();
                 detail.setText(ready?(height==0?"Match client":height+"p")+"    ·    "+
                     (fps>0?fps+" Hz":"Auto refresh rate")+"    ·    "+
@@ -282,7 +354,7 @@ public class HostListActivity extends AppCompatActivity {
         Sheet dialog=new Sheet(this);
         LinearLayout body=column();
         body.setPadding(d(32),d(28),d(32),d(28));
-        body.setBackground(shape(this,0xfa112039,18,0x426b98cf));
+        body.setBackground(panel(this));
         TextView title=label(title(h),25,WHITE);
         title.setMaxLines(2); title.setEllipsize(TextUtils.TruncateAt.END);
         body.addView(title,F,W); gap(body,12);
@@ -372,6 +444,14 @@ public class HostListActivity extends AppCompatActivity {
         }.execute();
     }
 
+    @Override protected void onStart() {
+        super.onStart();
+        if(battery!=null) registerReceiver(power,new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+    }
+    @Override protected void onStop() {
+        if(battery!=null) unregisterReceiver(power);
+        super.onStop();
+    }
     @Override protected void onResume() { super.onResume(); present(); }
     @Override public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
@@ -426,6 +506,7 @@ public class HostListActivity extends AppCompatActivity {
         else if(!socialOpen && !tiles.isEmpty()) tiles.get(selected).requestFocusFromTouch();
     }
     private void connectTo(ParsecApi.Host h) {
+        promote(h);
         Intent i = new Intent(this, ParsecActivity.class);
         i.putExtra(LoginActivity.EXTRA_SESSION_ID, sessionId);
         i.putExtra(EXTRA_PEER_ID, h.peerId);

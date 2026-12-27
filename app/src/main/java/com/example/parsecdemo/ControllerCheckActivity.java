@@ -79,7 +79,9 @@ public final class ControllerCheckActivity extends Activity implements GamepadBr
         TextView link = new TextView(this);
         link.setText("DualSense  ›");
         link.setTextColor(0xfface0ff);
-        link.setTextSize(18);
+        link.setTextSize(16);
+        link.setPadding((int)(12*d),0,(int)(12*d),0);
+        ConsoleUi.leading(link,R.drawable.ic_console_link,20,ConsoleUi.BLUE,6);
         link.setGravity(Gravity.CENTER);
         link.setOnClickListener(v -> startActivity(new android.content.Intent(this, DualSenseActivity.class)));
         layout.addView(link, new FrameLayout.LayoutParams((int)(160*d),(int)(60*d),Gravity.END));

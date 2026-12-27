@@ -169,8 +169,28 @@ public final class Settings {
         }
     }
 
+    // Ordered IDs only. Do not store PC names, account details or timestamps.
+    java.util.List<String> recentPeers() {
+        java.util.List<String> peers=new java.util.ArrayList<>();
+        try {
+            org.json.JSONArray saved=new org.json.JSONArray(sp.getString("recentPeers","[]"));
+            for(int n=0;n<saved.length();n++) peers.add(saved.getString(n));
+        } catch(org.json.JSONException ignored) { peers.clear(); }
+        return peers;
+    }
+
+    void touchPeer(String id) {
+        if(id==null || id.isEmpty()) return;
+        java.util.List<String> peers=recentPeers();
+        if(!peers.isEmpty() && id.equals(peers.get(0))) return;
+        peers.remove(id);
+        peers.add(0,id);
+        if(peers.size()>32) peers.remove(32);
+        sp.edit().putString("recentPeers",new org.json.JSONArray(peers).toString()).apply();
+    }
+
     public void clearSession() {
-        sp.edit().remove("sessionId").remove("sessionIdEnc").apply();
+        sp.edit().remove("sessionId").remove("sessionIdEnc").remove("recentPeers").apply();
         SessionCipher.deleteKey();
     }
 

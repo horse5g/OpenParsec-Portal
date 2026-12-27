@@ -1,3 +1,4 @@
+param([string]$Destination = (Join-Path $PSScriptRoot "../.."))
 $ErrorActionPreference = 'Stop'
 Set-Location "$PSScriptRoot/.."
 $lib = 'app/build/host-deps/lib'
@@ -19,5 +20,6 @@ New-Item -ItemType Directory -Force "$out/source/host" | Out-Null
 Copy-Item host/*.cs,host/*.csproj,host/build.ps1,host/build-hid.ps1,host/README.txt -Destination "$out/source/host"
 Copy-Item app/build/host-deps/VIIPER-v1.0.1.zip -Destination "$out/source"
 Copy-Item LICENSE -Destination "$out/source"
-Copy-Item "$out/PortalDualSense.exe" -Destination ../PortalDualSense.exe -Force
-Compress-Archive -Path "$out/PortalDualSense.exe","$out/README.txt","$out/LICENSE","$out/licenses.txt","$out/source" -DestinationPath ../PortalDualSense-win-x64.zip -Force
+New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+Copy-Item "$out/PortalDualSense.exe" -Destination "$Destination/PortalDualSense.exe" -Force
+Compress-Archive -Path "$out/PortalDualSense.exe","$out/README.txt","$out/LICENSE","$out/licenses.txt","$out/source" -DestinationPath "$Destination/PortalDualSense-win-x64.zip" -Force

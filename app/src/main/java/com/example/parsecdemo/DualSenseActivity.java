@@ -44,12 +44,17 @@ public final class DualSenseActivity extends Activity {
         root.addView(page,-1,-2);
         TextView back = text(page, "‹  Back", 18, 0xffa4daff);
         back.setGravity(Gravity.START);
+        ConsoleUi.interactive(back);
+        back.setBackground(ConsoleUi.states(this,0,12));
         back.setOnClickListener(v -> finish());
         text(page, "DualSense passthrough", 26, 0xffffffff);
         address = text(page, "", 19, 0xffa4daff);
         text(page, "Run PortalDualSense.exe on your gaming PC. Keep both devices on the same Wi-Fi network.", 15, 0xffc8ddf3);
         message = text(page, "", 17, 0xffffffff);
         code = text(page, "", 30, 0xffa4daff);
+        code.setTypeface(android.graphics.Typeface.create("sans-serif-medium",0));
+        code.setLetterSpacing(.14f);
+        code.setBackground(ConsoleUi.panel(this));
         enabled = new Switch(this);
         enabled.setText("Use in games    ");
         enabled.setTextColor(0xffffffff);
