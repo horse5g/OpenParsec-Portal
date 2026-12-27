@@ -14,6 +14,14 @@ Get the [latest release](https://github.com/horse5g/OpenParsec-Portal/releases/l
 - For optional DualSense passthrough, run **PortalDualSense.exe** on the Windows x64 gaming PC. **PortalDualSense-win-x64.zip** includes the same executable, instructions, licenses and source.
 - Compare the download with **SHA256SUMS** using `Get-FileHash .\OpenParsec-Portal.apk` or `sha256sum OpenParsec-Portal.apk`.
 
+To check the APK signer with Android SDK Build Tools, run
+`apksigner verify --print-certs OpenParsec-Portal.apk`. The Portal release
+certificate has this SHA-256 fingerprint across versions.
+
+```text
+e2b651e6cba3ff403b4a39c061a78527e012fe7140488305e8754ac2fefb5364
+```
+
 ## Navigate the launcher
 
 Choose a computer in the horizontal row with the D-pad or touch. Press Cross
