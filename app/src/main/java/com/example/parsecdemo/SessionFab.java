@@ -102,9 +102,10 @@ public final class SessionFab {
         FrameLayout container = new FrameLayout(activity);
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.OVAL);
-        bg.setColor(0xd4213048);
-        bg.setStroke(dp(1),0x60ffffff);
-        container.setBackground(bg);
+        bg.setColor(0x8c152237);
+        bg.setStroke(dp(1),0x40ffffff);
+        bg.setSize(dp(42),dp(42));
+        container.setBackground(new android.graphics.drawable.InsetDrawable(bg,dp(7)));
         container.setClickable(true);
         container.setFocusable(true);
         container.setContentDescription("Session controls");
@@ -116,7 +117,7 @@ public final class SessionFab {
         FrameLayout.LayoutParams iconLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
                 Gravity.CENTER);
-        int p = dp(14);
+        int p = dp(18);
         iconLp.setMargins(p, p, p, p);
         container.addView(icon, iconLp);
 
@@ -132,7 +133,7 @@ public final class SessionFab {
             fab.setY(root.getHeight() / 3f);
         });
 
-        fab.setOnClickListener(v->toggleMenu());
+        MenuFeedback.click(fab,this::toggleMenu);
         fab.setOnTouchListener((v, ev) -> onFabTouch(ev));
     }
 
@@ -167,8 +168,9 @@ public final class SessionFab {
 
     public void hideMenu() {
         if (menu != null) {
-            root.removeView(menu);
-            root.removeView(scrim);
+            ConsoleUi.depart(root,menu);
+            ConsoleUi.depart(root,scrim);
+            fab.setAlpha(1f);
             scrim = null;
             menu = null;
         }
@@ -253,6 +255,7 @@ public final class SessionFab {
         int pad = dp(6);
         list.setPadding(pad, pad, pad, pad);
 
+        MenuFeedback.bind(list);
         for (final Item it : items) {
             TextView t = new TextView(activity);
             t.setText(it.label);
@@ -260,7 +263,7 @@ public final class SessionFab {
             t.setBackground(ConsoleUi.states(activity,0,9));
             t.setDefaultFocusHighlightEnabled(false);
             t.setTextColor(color);
-            ConsoleUi.leading(t,it.icon,20,it.highlight?color:ConsoleUi.BLUE,15);
+            ConsoleUi.leading(t,it.icon,17,it.highlight?color:0xc5d2e6fb,12);
             t.setGravity(Gravity.CENTER_VERTICAL);
             t.setMinHeight(dp(46));
             t.setMinWidth(dp(226));
@@ -273,7 +276,7 @@ public final class SessionFab {
             t.setPadding(iph, ip, iph, ip);
             t.setClickable(true);
             t.setFocusable(true);
-            t.setOnClickListener(v -> {
+            MenuFeedback.click(t,()->{
                 hideMenu();
                 if (it.action != null) it.action.run();
             });
@@ -285,25 +288,23 @@ public final class SessionFab {
         android.widget.ScrollView menuContainer = new android.widget.ScrollView(activity);
         menuContainer.setBackground(ConsoleUi.panel(activity));
         menuContainer.setClipToOutline(true);
-        LinearLayout group=new LinearLayout(activity);
-        group.setOrientation(LinearLayout.VERTICAL);
-        group.addView(list);
-        LinearLayout hints=new LinearLayout(activity);
-        hints.setGravity(Gravity.CENTER);
-        hints.setPadding(dp(12),0,0,dp(8));
-        hints.addView(ConsoleUi.controlHint(activity,"Select",KbmButtonIcon.CROSS));
-        hints.addView(ConsoleUi.controlHint(activity,"Close",KbmButtonIcon.CIRCLE));
-        group.addView(hints,ViewGroup.LayoutParams.MATCH_PARENT,dp(37));
-        menuContainer.addView(group, new FrameLayout.LayoutParams(
+        LinearLayout panel=new LinearLayout(activity);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        ConsoleStatus indicators=new ConsoleStatus(activity);
+        indicators.setPadding(dp(21),dp(10),dp(12),0);
+        panel.addView(indicators,-1,dp(38));
+        panel.addView(list,-1,-2);
+        menuContainer.addView(panel, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         // Catch outside taps before the stream or virtual pad sees them.
         scrim = new View(activity);
         scrim.setBackgroundColor(0x38010713);
         scrim.setContentDescription("Close session menu");
-        scrim.setOnClickListener(v -> hideMenu());
+        scrim.setSoundEffectsEnabled(false);
+        scrim.setOnClickListener(v -> {MenuFeedback.play(activity,MenuFeedback.Cue.BACK);hideMenu();});
         root.addView(scrim, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        fab.bringToFront();
+        fab.setAlpha(0f); // keep the hit area for tapping again to close
         menuContainer.setClickable(true);
         menu = menuContainer;
         FrameLayout.LayoutParams bounds=new FrameLayout.LayoutParams(
@@ -319,7 +320,8 @@ public final class SessionFab {
                 positionMenuAdaptive();
             }
         });
-        ConsoleUi.appear(list);
+        ConsoleUi.enter(list,fab.getX()>root.getWidth()/2f?1:-1);
+        scrim.setAlpha(0);scrim.animate().alpha(1).setDuration(165).start();
         menuOpen = true;
         menuRows=list;
         menuIndex=0;

@@ -37,6 +37,14 @@ public final class Settings {
         catch(IllegalArgumentException e){return MenuTheme.OCEAN;}
     }
     void palette(MenuTheme value){sp.edit().putString("menuPalette",value.name()).apply();}
+    boolean menuSounds(){return sp.getBoolean("menuSounds",true);}
+    void menuSounds(boolean value){sp.edit().putBoolean("menuSounds",value).apply();}
+    int menuVolume(){return Math.max(0,Math.min(100,sp.getInt("menuVolume",32)));}
+    void menuVolume(int value){sp.edit().putInt("menuVolume",Math.max(0,Math.min(100,value))).apply();}
+    boolean artParticles(){return sp.getBoolean("artParticles",false);}
+    void artParticles(boolean value){sp.edit().putBoolean("artParticles",value).apply();}
+    boolean idleFade(){return sp.getBoolean("idleFade",true);}
+    void idleFade(boolean value){sp.edit().putBoolean("idleFade",value).apply();}
     boolean menuMotion(){return sp.getBoolean("menuMotion",true);}
     void menuMotion(boolean value){sp.edit().putBoolean("menuMotion",value).apply();}
     boolean gameArtwork(){return sp.getBoolean("gameArtwork",true);}

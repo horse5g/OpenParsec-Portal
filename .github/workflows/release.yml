@@ -137,14 +137,14 @@ jobs:
         run: |
           files=(OpenParsec-Portal.apk PortalDualSense.exe PortalDualSense-win-x64.zip PortalDualSense-Lite.exe PortalDualSense-Lite-win-x64.zip)
           sha256sum "${files[@]}" | tee SHA256SUMS
-          if [[ "$GITHUB_REF_NAME" == "v0.2.1-portal.33" ]]; then
+          if [[ "$GITHUB_REF_NAME" == "v0.2.1-portal.37" ]]; then
           cat > "$RUNNER_TEMP/portal-notes.md" <<'NOTES'
           ## What's new
 
-          - Choose one of seven abstract themes in Settings → Appearance. Preview colors, pause background motion or keep the abstract background behind game covers.
-          - Browse recent games, Steam artwork, Desktop and Big Picture from the Games tab. Select a title to connect and launch it.
-          - Switch between controller and keyboard/mouse presets, see live inputs, and adjust streaming diagnostics and audio delay.
-          - The Windows companion starts the controller earlier and loads its settings window on demand at sign-in.
+          - Home and Games share a steadier shelf with a fixed selection point, L1/R1 tab switching and artwork that carries into a new connection screen.
+          - Settings uses category tabs and grouped rows with controller hints, live theme color previews, particle and idle-fade options, and navigation sounds with their own volume.
+          - Games links to the paired Windows companion automatically, including older manual pairings where one PC name matches. If Steam is updating a game, Companion waits up to 15 minutes and retries once when it is ready.
+          - Use the Portal .37 app with the .34 Windows companion or later for automatic library linking and update handling.
 
           NOTES
           fi

@@ -50,6 +50,28 @@ final class HomeLibrary implements AutoCloseable {
         return peer!=null && !peer.isEmpty() && DualSenseLink.permitted(c,peer)
                 && peer.equals(p.getString("peer",p.getString("libraryPeer","")));
     }
+    static String candidate(Context c,ParsecApi.Host selected,List<ParsecApi.Host> hosts) {
+        SharedPreferences p=DualSenseLink.prefs(c);
+        if(!selected.online || selected.peerId.isEmpty() || !DualSenseLink.permitted(c,selected.peerId)
+                || p.contains("peer") || p.contains("libraryPeer"))return "";
+        String name=selected.name.trim();
+        if(name.isEmpty() || name.equals("(unnamed)"))return "";
+        int matches=0;
+        for(ParsecApi.Host h:hosts)if(name.equalsIgnoreCase(h.name.trim()))matches++;
+        return matches==1?name:"";
+    }
+
+    // Called after mutual TLS. A name can fill a missing library association,
+    // never replace a saved choice or authorize the controller itself.
+    static boolean linkShared(Context c,String peer,String pin,String candidate,String computer,Shelf list) {
+        SharedPreferences p=DualSenseLink.prefs(c);
+        if(!pin.equals(p.getString("host","")) || !DualSenseLink.permitted(c,peer))return false;
+        if(bound(c,peer))return true;
+        if(peer.isEmpty() || p.contains("peer") || p.contains("libraryPeer") || !list.populated()
+                || candidate.isEmpty() || !candidate.equalsIgnoreCase(computer))return false;
+        p.edit().putString("libraryPeer",peer).apply();
+        return true;
+    }
     static void reset(SharedPreferences.Editor edit) {
         edit.remove(CACHE).remove("libraryPeer").remove("lastGames");
     }
@@ -98,19 +120,21 @@ final class HomeLibrary implements AutoCloseable {
     private volatile PortalDiscovery discovery;
     private volatile boolean stopped;
     private final Context context;
-    private final String peer;
+    private final String peer,candidate,pin;
     private final Callback callback;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final Callback coversReady;
     private final java.util.function.Consumer<String> artReady;
     HomeLibrary(Context c,String peer,Callback callback) {
-        this(c,peer,callback,null,null);
+        this(c,peer,"",callback,null,null);
     }
-    HomeLibrary(Context c,String peer,Callback callback,Callback coversReady,java.util.function.Consumer<String> artReady) {
+    HomeLibrary(Context c,String peer,String candidate,Callback callback,Callback coversReady,java.util.function.Consumer<String> artReady) {
         this.coversReady=coversReady;
         this.artReady=artReady;
         context=c.getApplicationContext();
         this.peer=peer;
+        this.candidate=candidate;
+        pin=DualSenseLink.prefs(c).getString("host","");
         this.callback=callback;
         new Thread(this::run,"LibrarySync").start();
     }
@@ -124,6 +148,8 @@ final class HomeLibrary implements AutoCloseable {
         DataInputStream in=new DataInputStream(new BufferedInputStream(connection.getInputStream()));
         String raw=new String(block(in,49152),StandardCharsets.UTF_8);
         Shelf list=parse(peer,raw);
+        if(stopped || !linkShared(context,peer,pin,candidate,new JSONObject(raw).optString("computer",""),list))
+            return null;
         byte[] flags=new byte[list.titles.size()];
         Set<String> kept=new HashSet<>();
         File folder=new File(context.getCacheDir(),"game-art");
@@ -169,9 +195,9 @@ final class HomeLibrary implements AutoCloseable {
         } finally {tmp.delete();}
     }
     private Shelf fetch()throws Exception {
-        if(Build.VERSION.SDK_INT<29 || !bound(context,peer))return null;
+        if(Build.VERSION.SDK_INT<29 || pin.isEmpty() || (!bound(context,peer) && candidate.isEmpty()))return null;
         InetAddress local=DualSenseLink.address();
-        SSLContext tls=DualSenseTls.context(DualSenseLink.prefs(context).getString("host",""),false);
+        SSLContext tls=DualSenseTls.context(pin,false);
         try(SSLServerSocket s=(SSLServerSocket)tls.getServerSocketFactory().createServerSocket()) {
             server=s;
             if(stopped)return null;

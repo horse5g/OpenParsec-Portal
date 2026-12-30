@@ -60,6 +60,35 @@ static class Games {
         if(string.IsNullOrWhiteSpace(name)||code==null||!Regex.IsMatch(code,@"\A[A-Za-z0-9_-]{1,120}\z"))return null;
         return new("Epic",code,name);
     }
+    private static IEnumerable<string> SteamFolders() {
+        var folders=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        Try(()=>{
+            if(Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam","SteamPath",null) is not string root)return;
+            folders.Add(root);
+            Try(()=>{
+                foreach(string f in Fields(Read(Path.Combine(root,"steamapps","libraryfolders.vdf")),"path").Take(32))
+                    if(Path.IsPathFullyQualified(f) && !f.StartsWith(@"\",StringComparison.Ordinal))folders.Add(f);
+            });
+        });
+        return folders;
+    }
+
+    internal static string? SteamManifest(string app) {
+        if(!uint.TryParse(app,out var id) || id==0)return null;
+        return SteamFolders().Select(f=>Path.Combine(f,"steamapps",$"appmanifest_{id}.acf")).FirstOrDefault(File.Exists);
+    }
+
+    internal static uint? SteamFlags(string app,string manifest) {
+        if(Fields(manifest,"appid").FirstOrDefault()!=app)return null;
+        return uint.TryParse(Fields(manifest,"StateFlags").FirstOrDefault(),out var flags)?flags:null;
+    }
+
+    internal static uint? ReadSteamFlags(string app,string? file) {
+        if(file==null)return null;
+        uint? flags=null;
+        Try(()=>flags=SteamFlags(app,Read(file)));
+        return flags;
+    }
     internal static List<Game> Scan() {
         var games=new List<Game>();
         void Load(string dir,string pattern,Func<string,Game?> parse) {
@@ -68,15 +97,7 @@ static class Games {
                     Try(()=>{if(parse(Read(file)) is Game g)games.Add(g);});
             });
         }
-        Try(()=>{
-            if(Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam","SteamPath",null) is not string root)return;
-            var folders=new HashSet<string>(StringComparer.OrdinalIgnoreCase){root};
-            Try(()=>{
-                foreach(string f in Fields(Read(Path.Combine(root,"steamapps","libraryfolders.vdf")),"path").Take(32))
-                    if(Path.IsPathFullyQualified(f) && !f.StartsWith(@"\",StringComparison.Ordinal))folders.Add(f);
-            });
-            foreach(string f in folders)Load(Path.Combine(f,"steamapps"),"appmanifest_*.acf",ParseSteam);
-        });
+        foreach(string f in SteamFolders())Load(Path.Combine(f,"steamapps"),"appmanifest_*.acf",ParseSteam);
         Load(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
             @"Epic\EpicGamesLauncher\Data\Manifests"),"*.item",ParseEpic);
         Try(()=>{

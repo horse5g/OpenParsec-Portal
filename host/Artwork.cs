@@ -91,7 +91,10 @@ static class Artwork {
         var heroes=games.Select(g=>Find(g,true)).ToArray();
         var entries=games.Select((g,i)=>new {key=g.Key,title=g.DisplayTitle,source=g.Source,cover=art[i].tag,hero=heroes[i].tag});
         if(!active())return;
-        await Block(stream,JsonSerializer.SerializeToUtf8Bytes(new {big,entries}),token);
+        // Older manual pairings don't have a Parsec peer ID. Supply a name hint
+        // only over this pinned connection, and only for a shared library.
+        string computer=big || games.Length>0 ? Environment.MachineName : "";
+        await Block(stream,JsonSerializer.SerializeToUtf8Bytes(new {big,entries,computer}),token);
         var requested=new byte[games.Length];
         await stream.ReadExactlyAsync(requested,token);
         foreach(bool wide in new[]{false,true})

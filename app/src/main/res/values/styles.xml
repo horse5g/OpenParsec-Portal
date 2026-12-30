@@ -1,4 +1,4 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
 
     <!-- DayNight Material 3 theme — picks light or dark variant automatically
          from the system theme, with the user's Settings override applied at
@@ -39,9 +39,13 @@
         <item name="colorSurfaceContainerHigh">@color/md_surface_container_high</item>
         <item name="colorSurfaceContainerHighest">@color/md_surface_container_highest</item>
 
-        <item name="android:windowBackground">@color/md_background</item>
-        <item name="android:statusBarColor">@color/md_surface_container</item>
-        <item name="android:navigationBarColor">@color/md_surface_container</item>
+        <!-- Match the first frame of the console scene, even in Android light mode. -->
+        <item name="android:windowBackground">#080E1A</item>
+        <item name="android:windowSplashScreenBackground" tools:targetApi="31">#080E1A</item>
+        <item name="android:statusBarColor">#080E1A</item>
+        <item name="android:navigationBarColor">#080E1A</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
     </style>
 
 </resources>

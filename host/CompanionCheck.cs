@@ -57,6 +57,22 @@ static class CompanionCheck
         Check(b?.StartInfo().FileName=="com.epicgames.launcher://apps/example2?action=launch&silent=true");
         Check(Games.ParseEpic("{\"AppName\":\"a?b\",\"DisplayName\":\"Example\"}")==null);
         Check(!Game.LocalExe(@"\\server\game.exe") && !Game.LocalExe(@"C:\game.cmd") && Game.LocalExe(@"C:\Games\game.exe"));
+        Check(Games.SteamFlags("123","\"appid\" \"123\" \"StateFlags\" \"260\"")==260);
+        Check(Games.SteamFlags("123","\"appid\" \"124\" \"StateFlags\" \"4\"")==null);
+        Check(SteamLaunch.Classify(260,false)==SteamLaunch.State.Updating);
+        Check(SteamLaunch.Classify(4,true)==SteamLaunch.State.Running);
+        async Task VerifyLaunch(uint[] states,int opens,int notices,byte result,int revoke=-1) {
+            int sent=0,pending=0,step=0;
+            byte final=await SteamLaunch.Run(()=>SteamLaunch.Classify(states[step],false),
+                ()=>sent++,()=>pending++,()=>step!=revoke,()=>{step++;return Task.CompletedTask;},states.Length-1);
+            Check(final==result && sent==opens && pending==notices);
+        }
+        await VerifyLaunch([4,4,4,4],1,0,SteamLaunch.Requested);
+        await VerifyLaunch([4,260,4,4,4,4],2,1,SteamLaunch.Requested);
+        await VerifyLaunch([260,4,4,8196],1,1,SteamLaunch.Started);
+        await VerifyLaunch([260,260,260],1,1,SteamLaunch.TimedOut);
+        await VerifyLaunch([260,4,4,4,4],1,1,SteamLaunch.Failed,4);
+        await VerifyLaunch([8196],0,0,SteamLaunch.Started);
         var tools=new SessionTools();
         tools.Update(false,[a!,b!]);
         var link=new SessionTools.Link(tools,local,true);

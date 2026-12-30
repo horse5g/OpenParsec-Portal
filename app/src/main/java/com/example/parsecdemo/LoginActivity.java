@@ -108,9 +108,15 @@ public class LoginActivity extends AppCompatActivity {
         test.setOnClickListener(v -> startActivity(new Intent(this,ControllerCheckActivity.class)));
         FrameLayout.LayoutParams testLp=new FrameLayout.LayoutParams(dp(177),dp(46),Gravity.TOP|Gravity.END);
         testLp.topMargin=dp(18); testLp.rightMargin=side;
+        if(getResources().getConfiguration().screenWidthDp>=800){
+            FrameLayout.LayoutParams pos=new FrameLayout.LayoutParams(-2,dp(46),Gravity.TOP|Gravity.END);
+            pos.rightMargin=side;pos.topMargin=testLp.topMargin;
+            root.addView(new ConsoleStatus(this),pos);
+            testLp.rightMargin+=dp(200);
+        }
         root.addView(test,testLp);
         setContentView(root);
-        ConsoleUi.appear(form);
+        ConsoleUi.intro(form);
     }
 
     private void styleInput(TextInputLayout layout,TextInputEditText field) {
@@ -217,7 +223,7 @@ public class LoginActivity extends AppCompatActivity {
 
     private void hideLoading() {
         if (loadingOverlay != null) {
-            root.removeView(loadingOverlay);
+            ConsoleUi.depart(root,loadingOverlay);
             loadingOverlay = null;
         }
     }
@@ -227,6 +233,7 @@ public class LoginActivity extends AppCompatActivity {
     }
 
     @Override public boolean dispatchKeyEvent(android.view.KeyEvent e) {
+        MenuFeedback.key(this,e);
         return ConsoleUi.Sheet.handle(this,e) || super.dispatchKeyEvent(e);
     }
     private void promptTfa() {
@@ -278,7 +285,7 @@ public class LoginActivity extends AppCompatActivity {
                     settings.lastEmail(email);
                     Intent i = new Intent(LoginActivity.this, HostListActivity.class);
                     i.putExtra(EXTRA_SESSION_ID, r.info.sessionId);
-                    startActivity(i);
+                    startActivity(i,ConsoleUi.fadeOptions(LoginActivity.this));
                     finish();
                 } else if (r.tfaRequired) {
                     promptTfa();

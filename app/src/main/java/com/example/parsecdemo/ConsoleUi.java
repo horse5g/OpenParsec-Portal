@@ -53,7 +53,7 @@ final class ConsoleUi {
     }
     static GradientDrawable panel(Context c) {
         GradientDrawable g=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{0xfc233955,0xfc12213a,0xfc0d1527});
+                new int[]{0xfc252c39,0xfc171e2b,0xfc0d131d});
         g.setCornerRadius(dp(c,18));
         g.setStroke(dp(c,1),0x55c4deff);
         return g;
@@ -61,8 +61,8 @@ final class ConsoleUi {
     static StateListDrawable states(Context c,int normal,float radius) {
         StateListDrawable s=new StateListDrawable();
         s.addState(new int[]{android.R.attr.state_pressed},shape(c,0x55b6ddff,radius,WHITE));
-        s.addState(new int[]{android.R.attr.state_focused},shape(c,0x374685c6,radius,0xf5e6f5ff));
-        s.addState(new int[]{android.R.attr.state_selected},shape(c,0x263f94ee,radius,0x488aceff));
+        s.addState(new int[]{android.R.attr.state_focused},shape(c,0x26e1edff,radius,0xf5e6f5ff));
+        s.addState(new int[]{android.R.attr.state_selected},shape(c,0x1cf4f7ff,radius,0x29ffffff));
         s.addState(new int[0],shape(c,normal,radius,0));
         s.setEnterFadeDuration(100);
         return s;
@@ -72,6 +72,7 @@ final class ConsoleUi {
     }
     static void interactive(View v) {
         v.setFocusable(true);
+        v.setSoundEffectsEnabled(false);
         v.setDefaultFocusHighlightEnabled(false);
         v.setOnFocusChangeListener((view,focused)->scale(view,focused?1.045f:1));
         v.setOnTouchListener((view,e)->{
@@ -88,8 +89,23 @@ final class ConsoleUi {
         v.setGravity(Gravity.CENTER);
         v.setBackground(primaryStyle(c));
         interactive(v);
-        v.setOnClickListener(b->click.run());
+        MenuFeedback.click(v,click);
         return v;
+    }
+    static void homeButton(TextView v) {
+        Context c=v.getContext();
+        StateListDrawable s=new StateListDrawable();
+        s.addState(new int[]{android.R.attr.state_pressed},shape(c,0xffc6ddf4,40,0));
+        s.addState(new int[]{android.R.attr.state_focused},shape(c,WHITE,40,0));
+        GradientDrawable glass=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{0x57f2f7ff,0x28dae9ff});
+        glass.setCornerRadius(dp(c,40));
+        glass.setStroke(dp(c,.75f),0x26ffffff);
+        s.addState(new int[0],glass);
+        s.setEnterFadeDuration(90);
+        v.setBackground(s);
+        v.setTextColor(new android.content.res.ColorStateList(new int[][]{
+            {android.R.attr.state_pressed},{android.R.attr.state_focused},{}},new int[]{INK,INK,WHITE}));
     }
     static StateListDrawable primaryStyle(Context c) {
         StateListDrawable styles=new StateListDrawable();
@@ -110,22 +126,121 @@ final class ConsoleUi {
         if(action!=null) {
             interactive(v);
             v.setBackground(states(c,0,50));
-            v.setOnClickListener(i->action.run());
+            MenuFeedback.click(v,action);
         }
         return v;
     }
     private static final android.view.animation.Interpolator EASE=
             new android.view.animation.PathInterpolator(.18f,.78f,.24f,1);
+    static android.os.Bundle fadeOptions(Context c) {
+        return android.app.ActivityOptions.makeCustomAnimation(c,android.R.anim.fade_in,android.R.anim.fade_out).toBundle();
+    }
+    // Keep the header still while the rail, title and buttons settle at different speeds.
+    // One row of requested settings. Online status is reported separately by the host list.
+    static void streamInfo(TextView line,Settings settings) {
+        int h=settings.configResolutionY(),hz=settings.configRefreshRate();
+        android.text.SpannableStringBuilder text=new android.text.SpannableStringBuilder();
+        for(String value:new String[]{h==0?"Match display":h+"p",hz==0?"Auto Hz":hz+" Hz",
+                settings.decoderCompatibility()?"Software":"Hardware"}){
+            if(text.length()!=0)text.append("  ");
+            int from=text.length();
+            text.append(value);
+            text.setSpan(new Stat(),from,text.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        line.setText(text);
+    }
+    private static final class Stat extends android.text.style.ReplacementSpan {
+        @Override public int getSize(Paint p,CharSequence s,int start,int end,Paint.FontMetricsInt metrics){
+            return Math.round(p.measureText(s,start,end)*.84f+p.getTextSize()*1.2f);
+        }
+        @Override public void draw(Canvas c,CharSequence s,int start,int end,float x,int top,int y,int bottom,Paint p){
+            float size=p.getTextSize(),width=getSize(p,s,start,end,null);
+            int color=p.getColor();
+            p.setColor(0x28ebf3ff);
+            c.drawRoundRect(x,y-size,x+width,y+.26f*size,.24f*size,.24f*size,p);
+            p.setColor(color);
+            p.setTextSize(size*.84f);
+            c.drawText(s,start,end,x+.6f*size,y-.09f*size,p);
+            p.setTextSize(size);
+        }
+    }
+    static void quiet(View v,boolean dim){
+        v.animate().alpha(dim?.24f:1f).setStartDelay(0).setDuration(dim?780:160).start();
+    }
+    static void glide(View rail,int direction) {
+        rail.animate().cancel();
+        if(!android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            rail.setScaleX(1);rail.setScaleY(1);rail.setTranslationX(0);rail.setAlpha(1);
+            return;
+        }
+        rail.setPivotX(0);rail.setPivotY(0);
+        rail.setScaleX(.956f);rail.setScaleY(.956f);
+        rail.setTranslationX(dp(rail.getContext(),direction*56));
+        rail.setAlpha(.12f);
+        rail.animate().translationX(0).scaleX(1).scaleY(1).alpha(1)
+                .setDuration(390).setInterpolator(EASE).start();
+    }
+    static void revealDetails(ViewGroup hero,int direction) {
+        boolean motion=android.animation.ValueAnimator.areAnimatorsEnabled();
+        for(int i=0;i<hero.getChildCount();i++) {
+            View line=hero.getChildAt(i);
+            if(line instanceof Space)continue;
+            line.animate().cancel();
+            line.setAlpha(motion?0:1);
+            line.setTranslationX(motion?dp(hero.getContext(),direction*(12+i*3)):0);
+            line.setTranslationY(motion?dp(hero.getContext(),6):0);
+            if(motion)line.animate().translationX(0).translationY(0).alpha(1)
+                    .setStartDelay(20+i*18L).setDuration(310).setInterpolator(EASE).start();
+        }
+    }
+    // An invisible page immediately gives up focus. Its final frames are drawn by
+    // ViewGroup without retaining a second interactive copy or capturing a bitmap.
+    static void leavePage(View v,int direction) {
+        v.clearAnimation();
+        if(v.isShown() && v.isLaidOut() && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            android.view.animation.AnimationSet out=new android.view.animation.AnimationSet(true);
+            out.addAnimation(new android.view.animation.AlphaAnimation(1,0));
+            out.addAnimation(new android.view.animation.TranslateAnimation(0,-direction*dp(v.getContext(),48),0,0));
+            out.setDuration(180);out.setInterpolator(new DecelerateInterpolator());
+            v.startAnimation(out);
+        }
+        v.setVisibility(View.INVISIBLE);
+    }
+    static void intro(View v) {
+        if(!android.animation.ValueAnimator.areAnimatorsEnabled())return;
+        v.setAlpha(0);v.setTranslationY(dp(v.getContext(),15));
+        v.setScaleX(.972f);v.setScaleY(.972f);
+        v.animate().alpha(1).translationY(0).scaleX(1).scaleY(1)
+                .setDuration(520).setInterpolator(EASE).start();
+    }
+    // Removing the view immediately returns focus and input to the underlying page.
+    // ViewGroup draws the departing child only for the duration of its animation.
+    static void depart(ViewGroup parent,View v) {
+        if(v.isShown() && v.isLaidOut() && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            android.view.animation.AnimationSet out=new android.view.animation.AnimationSet(true);
+            out.addAnimation(new android.view.animation.AlphaAnimation(1,0));
+            out.addAnimation(new android.view.animation.TranslateAnimation(0,v instanceof SettingsMenu?dp(v.getContext(),54):0,0,dp(v.getContext(),12)));
+            out.addAnimation(new android.view.animation.ScaleAnimation(1,.975f,1,.975f,
+                    android.view.animation.Animation.RELATIVE_TO_SELF,.5f,
+                    android.view.animation.Animation.RELATIVE_TO_SELF,.5f));
+            out.setInterpolator(new android.view.animation.AccelerateInterpolator());
+            out.setDuration(180);
+            v.startAnimation(out);
+        }
+        parent.removeView(v);
+    }
     static void enter(View v,int direction) {
         v.animate().cancel();
         boolean motion=android.animation.ValueAnimator.areAnimatorsEnabled();
-        v.setTranslationY(0);
-        v.setTranslationX(motion?direction*dp(v.getContext(),23):0);
+        v.setTranslationY(motion?dp(v.getContext(),5):0);
+        v.setScaleX(motion?.976f:1);v.setScaleY(motion?.976f:1);
+        v.setTranslationX(motion?direction*dp(v.getContext(),44):0);
         v.setAlpha(motion?.36f:1f);
-        if(motion)v.animate().alpha(1).translationX(0).setDuration(280).setInterpolator(EASE).start();
+        if(motion)v.animate().alpha(1).translationX(0).translationY(0).scaleX(1).scaleY(1).setDuration(335).setInterpolator(EASE).start();
     }
     static void appear(View v) {
         v.animate().cancel();
+        v.setScaleX(1); v.setScaleY(1);
         v.setTranslationX(0); v.setAlpha(.24f); v.setTranslationY(dp(v.getContext(),8));
         v.animate().alpha(1).translationY(0).setDuration(250).setInterpolator(EASE).start();
     }
@@ -144,7 +259,8 @@ final class ConsoleUi {
             base=(ViewGroup)content.getChildAt(0);
             previous=activity.getCurrentFocus();
             setBackgroundColor(0x9c020610);
-            setOnClickListener(v->dismiss());
+            setSoundEffectsEnabled(false);
+            setOnClickListener(v->{MenuFeedback.play(activity,MenuFeedback.Cue.BACK);dismiss();});
         }
         void show(View panel,int width,View initial) {
             if(getParent()!=null || current(activity)!=null) return;
@@ -158,11 +274,11 @@ final class ConsoleUi {
             content.addView(this,F,F);
             initial.requestFocusFromTouch();
             initial.post(()->{if(isShown() && findFocus()==null)initial.requestFocusFromTouch();});
-            appear(panel);
+            intro(panel);
         }
         void dismiss() {
             if(getParent()==null)return;
-            content.removeView(this);
+            depart(content,this);
             base.setDescendantFocusability(focusMode);
             base.setImportantForAccessibility(accessMode);
             if(previous!=null && previous.isShown())previous.requestFocusFromTouch();
@@ -205,7 +321,7 @@ final class ConsoleUi {
             cancel.setGravity(Gravity.CENTER);
             cancel.setBackground(states(activity,0x1effffff,32));
             interactive(cancel);
-            cancel.setOnClickListener(v->dismiss());
+            MenuFeedback.click(cancel,this::dismiss);
             if(onConfirm!=null) {
                 row.addView(cancel,new LinearLayout.LayoutParams(0,dp(activity,46),1));
                 row.addView(new Space(activity),dp(activity,14),1);
@@ -220,6 +336,7 @@ final class ConsoleUi {
         immersive(a);
         FrameLayout root=new FrameLayout(a);
         root.setBackgroundColor(0xff070c18);
+        MenuFeedback.bind(root);
         FlowBackdrop back=new FlowBackdrop(a);
         root.addView(back,F,F);
         if(dim) {
@@ -235,6 +352,7 @@ final class ConsoleUi {
         static final int PC=0,PAD=1,LINK=2,GRAPHICS=3,RETRY=4;
         final int kind, variant;
         final boolean online;
+        private final HomeRail.Edge edge=new HomeRail.Edge();
         int accent=BLUE;
         private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.DITHER_FLAG);
         private final RectF body=new RectF(5,5,95,95);
@@ -247,8 +365,9 @@ final class ConsoleUi {
                 {0xff35c9c2,0xff116b80,0xff0e2a4c},{0xff9e8afa,0xff554aaf,0xff262956},
                 {0xff517293,0xff274567,0xff121f40},{0xfffd9961,0xffaa455e,0xff512344}};
             int color=kind==PC?(live?(index%3==1?5:index%3==2?3:0):4):kind;
+            if(kind!=PC)colors[color]=new int[]{0xff1d2736,0xff111b29,0xff070e1a};
             tint=new LinearGradient(10,2,79,98,colors[color],null,Shader.TileMode.CLAMP);
-            shine=new RadialGradient(82,5,96,0x70cfefff,0,Shader.TileMode.CLAMP);
+            shine=new RadialGradient(74,10,90,kind==PC?0x65e6f5ff:0x196abdee,0,Shader.TileMode.CLAMP);
             clip.addRoundRect(body,15,15,Path.Direction.CW);
             pad.moveTo(38,34); pad.cubicTo(28,31,23,47,23,60);
             pad.cubicTo(23,71,31,70,39,59); pad.lineTo(61,59);
@@ -256,33 +375,33 @@ final class ConsoleUi {
             pad.cubicTo(55,37,45,37,38,34); pad.close();
             setFocusable(true);
             setDefaultFocusHighlightEnabled(false);
-            setScaleX(.81f); setScaleY(.81f);
+
         }
         @Override protected void drawableStateChanged() {
             super.drawableStateChanged();
-            if(isAttachedToWindow()) scale(this,isPressed()?.88f:isSelected()?1f:.81f);
+            if(isFocused() && isSelected())edge.light();
             invalidate();
-        }
-        void mark(boolean active,boolean animate) {
-            setSelected(active);
-            if(!animate) { animate().cancel(); setScaleX(active?1:.81f); setScaleY(active?1:.81f); }
         }
         @Override protected void onDraw(Canvas c) {
             c.save(); c.scale(getWidth()/100f,getHeight()/100f);
+            if(isPressed())c.scale(.94f,.94f,50,50);
             p.setStyle(Paint.Style.FILL); p.setColor(WHITE); p.setShader(tint);
             c.drawRoundRect(body,15,15,p);
             c.save(); c.clipPath(clip);
             p.setShader(shine); c.drawRect(body,p); p.setShader(null);
             p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(.7f);
-            for(int i=0;i<19;i++) {
+            for(int i=0;kind==PC && i<19;i++) {
                 p.setColor((14+i)<<24|0xd4efff);
                 c.drawOval(-50+i,-80+i*2,153+i*2,67+i*1.9f,p);
             }
             c.restore();
-            p.setColor(0x42ffffff); p.setStrokeWidth(.85f); c.drawRoundRect(body,15,15,p);
+            p.setColor(kind==PC?0x42ffffff:0x1dffffff); p.setStrokeWidth(.85f); c.drawRoundRect(body,15,15,p);
             p.setStrokeWidth(3.3f); p.setStrokeJoin(Paint.Join.ROUND); p.setStrokeCap(Paint.Cap.ROUND);
             p.setColor(WHITE);
             if(kind==PC) {
+                p.setStyle(Paint.Style.FILL);p.setColor(0x40081738);
+                c.drawRoundRect(25,30,75,62,4,4,p);
+                p.setStyle(Paint.Style.STROKE);p.setColor(WHITE);
                 c.drawRoundRect(25,30,75,62,4,4,p);
                 c.drawLine(50,63,50,70,p); c.drawLine(39,70,61,70,p);
                 p.setStyle(Paint.Style.FILL); p.setColor(0x7a07142b);c.drawCircle(82,82,6.5f,p);
@@ -306,22 +425,7 @@ final class ConsoleUi {
                 c.drawArc(31,31,69,69,-35,291,false,p);
                 c.drawLine(58,37,68,37,p);c.drawLine(68,27,68,37,p);
             }
-            if(isSelected()) {
-                p.setStyle(Paint.Style.STROKE);
-                if(isFocused()) {
-                    p.setColor((accent&0xffffff)|0x66000000);
-                    p.setStrokeWidth(5.2f);
-                    c.drawRoundRect(2.6f,2.6f,97.4f,97.4f,17.4f,17.4f,p);
-                }
-                p.setColor(isFocused()?WHITE:0xb0dceaff);
-                float pulse=0;
-                if(isFocused() && android.animation.ValueAnimator.areAnimatorsEnabled()) {
-                    pulse=(float)Math.sin(android.os.SystemClock.uptimeMillis()*.003);
-                    postInvalidateDelayed(40);
-                }
-                p.setStrokeWidth(isFocused()?2f+.38f*pulse:1.35f);
-                c.drawRoundRect(1.6f,1.6f,98.4f,98.4f,18.4f,18.4f,p);
-            }
+            if(isSelected())edge.draw(c,this,2,2,98,98,17,accent);
             c.restore();
         }
     }

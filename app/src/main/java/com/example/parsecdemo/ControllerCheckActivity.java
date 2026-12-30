@@ -73,9 +73,11 @@ public final class ControllerCheckActivity extends Activity implements GamepadBr
         close.setTextColor(0xfface0ff);
         close.setTextSize(18);
         close.setGravity(Gravity.CENTER);
-        close.setOnClickListener(v -> finish());
+        MenuFeedback.click(close,this::finish);
         float d = getResources().getDisplayMetrics().density;
-        layout.addView(close, new FrameLayout.LayoutParams((int)(108*d),(int)(60*d)));
+        FrameLayout.LayoutParams backPos=new FrameLayout.LayoutParams((int)(108*d),(int)(46*d));
+        backPos.leftMargin=(int)(18*d);backPos.topMargin=(int)(8*d);
+        layout.addView(close,backPos);
         TextView link = new TextView(this);
         link.setText("DualSense  ›");
         link.setTextColor(0xfface0ff);
@@ -83,8 +85,15 @@ public final class ControllerCheckActivity extends Activity implements GamepadBr
         link.setPadding((int)(12*d),0,(int)(12*d),0);
         ConsoleUi.leading(link,R.drawable.ic_console_link,20,ConsoleUi.BLUE,6);
         link.setGravity(Gravity.CENTER);
-        link.setOnClickListener(v -> startActivity(new android.content.Intent(this, DualSenseActivity.class)));
-        layout.addView(link, new FrameLayout.LayoutParams((int)(160*d),(int)(60*d),Gravity.END));
+        MenuFeedback.click(link,() -> startActivity(new android.content.Intent(this, DualSenseActivity.class),ConsoleUi.fadeOptions(this)));
+        FrameLayout.LayoutParams linkPos=new FrameLayout.LayoutParams((int)(160*d),(int)(46*d),Gravity.END);
+        linkPos.rightMargin=(int)(12*d);linkPos.topMargin=(int)(8*d);
+        layout.addView(link,linkPos);
+        if(getResources().getConfiguration().screenWidthDp>=1000) {
+            FrameLayout.LayoutParams pos=new FrameLayout.LayoutParams(-2,(int)(60*d),Gravity.END);
+            pos.rightMargin=(int)(183*d);
+            layout.addView(new ConsoleStatus(this),pos);
+        }
         ConsoleUi.interactive(close); ConsoleUi.interactive(link);
         close.setBackground(ConsoleUi.states(this,0,10));link.setBackground(ConsoleUi.states(this,0,10));
         setContentView(layout);

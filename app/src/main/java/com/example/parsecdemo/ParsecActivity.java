@@ -63,7 +63,7 @@ public class ParsecActivity extends Activity {
         streamWifi.update(this, resumed && surface != null
                 && parsec != null && settings.wifiLatency());
     }
-    private TextView statusView;
+    private ConnectionScene scene;
     private View cursorView;
     private FrameLayout root;
     private FrameLayout debugGrid;
@@ -308,8 +308,15 @@ public class ParsecActivity extends Activity {
                 launchSelected();
                 return;
             }
-            if(up && (message.equals("Launch requested") || message.equals("Could not launch this game"))) {
-                if(launchSent!=null && message.equals("Launch requested"))
+            if(up && message.startsWith("Steam is updating")) {
+                healthHandler.removeCallbacks(launchTimeout);
+                healthHandler.postDelayed(launchTimeout,16*60_000L);
+                Toast.makeText(this,message,Toast.LENGTH_LONG).show();
+                return;
+            }
+            boolean launched=message.equals("Launch requested") || message.equals("Game running");
+            if(up && (launched || message.equals("Could not launch this game") || message.startsWith("Still updating."))) {
+                if(launchSent!=null && launched)
                     HomeLibrary.launched(this,connPeerId,launchSent);
                 launchSent=null;
                 healthHandler.removeCallbacks(launchTimeout);
@@ -426,17 +433,10 @@ public class ParsecActivity extends Activity {
         root.setClipToPadding(false);
         root.setFitsSystemWindows(false);
 
-        statusView = new TextView(this);
-        statusView.setText("Connecting…");
-        statusView.setTextColor(ConsoleUi.WHITE);
-        statusView.setBackground(ConsoleUi.shape(this,0xe018273c,40,0x36ffffff));
-        statusView.setPadding(ConsoleUi.dp(this,30),ConsoleUi.dp(this,14),ConsoleUi.dp(this,30),ConsoleUi.dp(this,14));
-        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        statusView.setGravity(Gravity.CENTER);
-        FrameLayout.LayoutParams statusLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER);
-        root.addView(statusView, statusLp);
+        scene=new ConnectionScene(this,getIntent().getStringExtra(HostListActivity.EXTRA_PEER_ID),
+                getIntent().getStringExtra(HostListActivity.EXTRA_HOST_NAME),
+                getIntent().getStringExtra(HostListActivity.EXTRA_GAME));
+        root.addView(scene,FrameLayout.LayoutParams.MATCH_PARENT,FrameLayout.LayoutParams.MATCH_PARENT);
 
         buildSessionFab();
 
@@ -467,7 +467,7 @@ public class ParsecActivity extends Activity {
         String sessionId = getIntent().getStringExtra(LoginActivity.EXTRA_SESSION_ID);
         String peerId = getIntent().getStringExtra(HostListActivity.EXTRA_PEER_ID);
         if (sessionId == null || peerId == null) {
-            statusView.setText("Missing session/peer.");
+            connectionStatus("Missing session/peer.");
             return;
         }
         connSessionId = sessionId;
@@ -1111,8 +1111,7 @@ public class ParsecActivity extends Activity {
     }
 
     private void connectionStatus(String text) {
-        statusView.setText(text);
-        statusView.setVisibility(View.VISIBLE);
+        scene.showStatus(text);
     }
 
     private void showFailure(int status) {
@@ -1204,6 +1203,7 @@ public class ParsecActivity extends Activity {
         connection = null;
         parsec = client;
         setAudioDelayMs(audioDelayMs);
+        long baseline=surface==null?0:surface.framesRenderedSnapshot();
         if (surface == null) {
             buildStreamView();
         } else {
@@ -1212,7 +1212,7 @@ public class ParsecActivity extends Activity {
             int w = root.getWidth(), h = root.getHeight();
             if (w > 0 && h > 0) parsec.clientSetDimensions(w, h);
         }
-        statusView.setVisibility(View.GONE);
+        scene.revealWhenReady(surface::framesRenderedSnapshot,baseline);
         startHealthWatchdog();
         startIoPump();
     }
@@ -1256,6 +1256,8 @@ public class ParsecActivity extends Activity {
                 return true;
             }
         }
+        if(menuOpen() || (settingsOverlay!=null && !(settingsOverlay instanceof KbmPanel)) || ConsoleUi.Sheet.current(this)!=null)
+            MenuFeedback.key(this,event);
         if(menuOpen() && fab.handleMenuKey(event))return true;
         if(ConsoleUi.Sheet.handle(this,event))return true;
         // A Cross/Circle press can close the overlay on key-down. Keep its
@@ -1667,7 +1669,7 @@ public class ParsecActivity extends Activity {
     private void closeSettings() {
         if (settingsOverlay != null) {
             boolean editing=settingsOverlay instanceof KbmPanel;
-            root.removeView(settingsOverlay);
+            ConsoleUi.depart(root,settingsOverlay);
             settingsOverlay = null;
             if (surface!=null) surface.recoverVideo();
             updateLink();
@@ -1916,6 +1918,11 @@ public class ParsecActivity extends Activity {
         } else {
             advanceConnection();
         }
+    }
+
+    @Override public void finish(){
+        super.finish();
+        overridePendingTransition(R.anim.stream_return,R.anim.stream_leave);
     }
 
     @Override

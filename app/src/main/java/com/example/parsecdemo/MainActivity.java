@@ -16,9 +16,9 @@ public class MainActivity extends AppCompatActivity {
         if (saved != null && !saved.isEmpty()) {
             Intent i = new Intent(this, HostListActivity.class);
             i.putExtra(LoginActivity.EXTRA_SESSION_ID, saved);
-            startActivity(i);
+            startActivity(i,ConsoleUi.fadeOptions(this));
         } else {
-            startActivity(new Intent(this, LoginActivity.class));
+            startActivity(new Intent(this, LoginActivity.class),ConsoleUi.fadeOptions(this));
         }
         finish();
     }

@@ -464,6 +464,28 @@ public class SessionUiTest {
         }
     }
 
+    @Test public void overlayTransition() throws Exception {
+        try {
+            activity=(ParsecActivity)inst.startActivitySync(new Intent(inst.getTargetContext(),
+                    ParsecActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            SystemClock.sleep(650);
+            tap("Session controls");
+            inst.runOnMainSync(()->{
+                View root=field("root");
+                assertNotNull(find(root,"Hide UI"));
+                assertNull(find(root,"Select"));
+                assertEquals(0f,find(root,"Session controls").getAlpha(),.01f);
+            });
+            tap("Settings");
+            tap("Close");
+            inst.runOnMainSync(()->{
+                View root=field("root");
+                assertNull(find(root,"Hide UI"));
+                assertEquals(1f,find(root,"Session controls").getAlpha(),.01f);
+            });
+        } finally {if(activity!=null)inst.runOnMainSync(activity::finish);}
+    }
+
     @Test public void hideAndRestore() throws Exception {
         Settings settings = new Settings(inst.getTargetContext());
         boolean stats = settings.showStats();

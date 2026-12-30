@@ -96,9 +96,11 @@ cache. Choose Cover for a portrait tile or Backdrop for the full-screen
 image. Reset either one to return to automatic artwork. Choose local
 images up to 16 MB. Save and keep the helper running.
 
-On OpenParsec Portal .32, highlight this PC and choose Browse games or
-press R1 for Games. Older manual pairings may need Link library once to
-confirm which computer runs the paired helper. Square refreshes the list.
+On OpenParsec Portal .34, highlight this PC and choose Browse games or
+press R1 for Games. The library links automatically. For manual pairings,
+Companion shares this PC's name with the paired Portal when sharing is
+enabled. If the name has no unique match, select Link library on the
+correct PC. Square refreshes the list.
 The Desktop shortcut opens a regular stream. Big Picture opens Steam's
 controller interface. Tap a game or press Cross to connect and launch.
 Recent launches appear first after the pinned shortcuts. Other games
@@ -112,8 +114,12 @@ its slot for that specific revision. Windows checks the approval again.
 Recent ordering tracks launch acknowledgements. The actual game may
 still require login, updates or additional input.
 
-Discovery runs only when clicked. No disk crawler, polling, persistent
-file watcher, online metadata service or additional listener is used.
+If Steam is updating the selected game, Companion checks its status for up
+to 15 minutes during the session. If Steam finishes without launching it,
+Companion tries once more. Resolve stuck downloads or prompts in Steam.
+
+Discovery runs only when clicked. No disk crawler, background library scan,
+persistent file watcher, online metadata service or additional listener is used.
 Launch paths stay in preferences.json on this PC. Keep your pairing
 directory private. Only share with a Portal you trust.
 

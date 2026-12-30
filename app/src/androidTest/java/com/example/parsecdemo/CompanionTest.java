@@ -30,6 +30,30 @@ public class CompanionTest {
         } finally { prefs.edit().clear().commit(); }
     }
 
+    @Test public void automaticLibraryScope(){
+        Context c=InstrumentationRegistry.getInstrumentation().getTargetContext();
+        Assume.assumeTrue(c.getPackageName().endsWith(".maptest"));
+        var p=DualSenseLink.prefs(c);
+        assertFalse(p.contains("host"));
+        try {
+            p.edit().putString("host","pinned").putBoolean("enabled",true).commit();
+            var pc=new ParsecApi.Host("one","Studio","",true);
+            var duplicate=new ParsecApi.Host("two","STUDIO","",false);
+            var list=new HomeLibrary.Shelf("one",true,java.util.Collections.emptyList());
+            assertEquals("",HomeLibrary.candidate(c,pc,java.util.Arrays.asList(pc,duplicate)));
+            String name=HomeLibrary.candidate(c,pc,java.util.Collections.singletonList(pc));
+            assertEquals("Studio",name);
+            assertFalse(HomeLibrary.linkShared(c,"one","other",name,"studio",list));
+            assertFalse(HomeLibrary.linkShared(c,"one","pinned",name,"Office",list));
+            assertFalse(HomeLibrary.linkShared(c,"one","pinned",name,"studio",
+                    new HomeLibrary.Shelf("one",false,java.util.Collections.emptyList())));
+            assertTrue(HomeLibrary.linkShared(c,"one","pinned",name,"STUDIO",list));
+            assertTrue(HomeLibrary.bound(c,"one"));
+            assertFalse(HomeLibrary.linkShared(c,"two","pinned",name,"studio",list));
+            assertFalse(HomeLibrary.bound(c,"two"));
+        } finally { p.edit().clear().commit(); }
+    }
+
     // Opt-in integration fixture. Compare the separate test helper's displayed
     // code via run-as in an isolated debug package. Never touch a real pairing.
     @Test public void pairAndResume() throws Exception {

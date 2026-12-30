@@ -21,15 +21,29 @@ final class GameLibraryPanel extends FrameLayout {
     private final HostListActivity activity;
     private final float unit;
     private final Actions actions;
-    private final HorizontalScrollView scroll;
+    private final HomeRail shelf;
     private final LinearLayout rail,hero;
     private final TextView source,title,hint,play,pc,bindPc;
     final GameBackdrop wall;
-    private final LinearLayout caption;
-    private final TextView badge,captionTitle;
-    private final int step,large,small;
-    private android.animation.ValueAnimator slide;
     private volatile int artRequest;
+    private final Runnable reveal=()->revealSelection();
+    private void revealSelection(){
+        if(active && !covered && !entries.isEmpty())feature(entries.get(selected));
+    }
+    private void cancelReveal(){
+        removeCallbacks(reveal);
+        artRequest++;
+    }
+    void idle(boolean dim){
+        boolean fade=dim && online && note.isEmpty() && !needsBinding();
+        quiet(source,fade);quiet(hint,fade);
+    }
+    void offerArt(String host,String key){
+        ConnectionScene.clearOffer();
+        if(key==null || !active || !host.equals(peer) || entries.isEmpty())return;
+        HomeLibrary.Entry entry=entries.get(selected);
+        if(entry.key.equals(key))ConnectionScene.offer(host,entry,wall.current(entry.hero,entry.cover));
+    }
     private boolean active,covered;
     private final Settings settings;
     private int accent;
@@ -53,40 +67,10 @@ final class GameLibraryPanel extends FrameLayout {
         super(a);activity=a;this.unit=unit;this.actions=actions;
         settings=new Settings(a);accent=settings.palette().light;
         wall=new GameBackdrop(a,ambient);
-        large=d(78);small=d(49);step=small+d(6);
         int screen=getResources().getDisplayMetrics().widthPixels;
-        scroll=new HorizontalScrollView(a) {
-            // The selected cover owns a fixed screen position, including at the ends.
-            @Override protected int computeScrollDeltaToGetChildRectOnScreen(Rect rect){return 0;}
-        };
-        scroll.setHorizontalScrollBarEnabled(false);
-        scroll.setOverScrollMode(OVER_SCROLL_NEVER);
-        scroll.setFocusable(false);
-        rail=new LinearLayout(a);
-        rail.setPadding(side,d(12),screen-side-step,0);
-        rail.setClipToPadding(false);
-        rail.setClipChildren(false);
-        scroll.addView(rail,W,F);
-        addView(scroll,F,d(140));
-
-        caption=new LinearLayout(a);
-        caption.setGravity(Gravity.CENTER_VERTICAL);
-        badge=label("",11,0xff101522);
-        badge.setGravity(Gravity.CENTER);
-        badge.setTypeface(Typeface.create("sans-serif-medium",0));
-        badge.setPadding(d(7),0,d(7),0);
-        badge.setBackground(shape(a,0xf0ffffff,3,0));
-        caption.addView(badge,W,d(19));
-        caption.addView(new Space(a),d(7),1);
-        captionTitle=label("",16,WHITE);
-        captionTitle.setTypeface(Typeface.create("sans-serif-light",0));
-        captionTitle.setSingleLine();captionTitle.setEllipsize(TextUtils.TruncateAt.END);
-        captionTitle.setShadowLayer(d(5),0,d(1),Color.BLACK);
-        caption.addView(captionTitle,W,F);
-        LayoutParams cp=new LayoutParams(screen-2*side-large-d(10),d(32));
-        cp.leftMargin=side+large+d(10);cp.topMargin=d(91);
-        addView(caption,cp);
-        scroll.setOnScrollChangeListener((v,x,y,ox,oy)->caption.setTranslationX(selected*step-x));
+        shelf=new HomeRail(a,unit,side,true);
+        rail=shelf.row;
+        addView(shelf,F,shelf.railHeight());
 
         hero=new LinearLayout(a);
         hero.setOrientation(LinearLayout.VERTICAL);
@@ -109,23 +93,23 @@ final class GameLibraryPanel extends FrameLayout {
         LinearLayout row=new LinearLayout(a);
         row.setGravity(Gravity.CENTER_VERTICAL);
         play=pill(a,"Play Game",this::activate);
-        play.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,d(15));
-        play.setBackground(states(a,0x44ffffff,40));play.setTextColor(WHITE);
-        play.setShadowLayer(d(3),0,1,0x88000000);
-        row.addView(play,d(192),d(43));
+        play.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,d(16));
+        homeButton(play);
+        row.addView(play,d(202),d(46));
         row.addView(new Space(a),d(10),1);
         pc=label("",14,WHITE);pc.setSingleLine();pc.setEllipsize(TextUtils.TruncateAt.END);
         leading(pc,R.drawable.ic_console_display,19,WHITE,9);
         pc.setPadding(d(20),0,d(20),0);
         pc.setGravity(Gravity.CENTER);
         pc.setBackground(states(a,0x32ffffff,40));
-        interactive(pc);pc.setOnClickListener(v->actions.computers());
+        interactive(pc);MenuFeedback.click(pc,actions::computers);
         bindPc=pill(a,"Link library",actions::bind);
-        bindPc.setBackground(states(a,0x32ffffff,40));bindPc.setTextColor(WHITE);
-        row.addView(bindPc,d(140),d(43));
-        LinearLayout.LayoutParams pcParams=new LinearLayout.LayoutParams(W,d(43));
+        homeButton(bindPc);
+        row.addView(bindPc,d(140),d(46));
+        LinearLayout.LayoutParams pcParams=new LinearLayout.LayoutParams(W,d(46));
         pcParams.leftMargin=d(5);
         row.addView(pc,pcParams);
+        row.setClipChildren(false);
         hero.addView(row,F,d(51));
         LayoutParams hp=new LayoutParams(F,W,Gravity.BOTTOM);
         hp.bottomMargin=d(85);
@@ -133,13 +117,13 @@ final class GameLibraryPanel extends FrameLayout {
     }
     void setActive(boolean value) {
         active=value;
-        if(!active){artRequest++;wall.clear();}
+        if(!active){cancelReveal();wall.show("",null);}
     }
     void refreshTheme() {
         accent=settings.palette().light;
         if(rail.getChildCount()>selected)rail.getChildAt(selected).invalidate();
     }
-    void hideBackground(){covered=true;artRequest++;wall.clear();}
+    void hideBackground(){covered=true;cancelReveal();wall.clear();}
     void restoreBackground(){
         covered=false;
         if(active && !entries.isEmpty()){describe();feature(entries.get(selected));}
@@ -149,44 +133,41 @@ final class GameLibraryPanel extends FrameLayout {
         if(active && !entries.isEmpty() && tag.equals(entries.get(selected).hero))feature(entries.get(selected));
     }
     void release() {
-        setActive(false);
+        setActive(false);wall.clear();
         version++;
         worker.shutdownNow();
         covers.evictAll();
     }
     void setNote(String message){note=message;describe();}
-    void show(HomeLibrary.Shelf shelf,String computer,boolean ready,String message,boolean focus) {
-        String previous=peer.equals(shelf.peer)&&!entries.isEmpty()?entries.get(selected).key:"";
-        peer=shelf.peer;online=ready;note=message;
+    void show(HomeLibrary.Shelf library,String computer,boolean ready,String message,boolean focus) {
+        String previous=peer.equals(library.peer)&&!entries.isEmpty()?entries.get(selected).key:"";
+        peer=library.peer;online=ready;note=message;
         pc.setText(computer);
         pc.setContentDescription("Choose computer, "+computer);
         recent=HomeLibrary.recent(activity);
-        entries=shelf.sorted(recent);
+        entries=library.sorted(recent);
         int initial=0;
         for(int i=0;i<entries.size();i++) {
             String key=entries.get(i).key;
             if(key.equals(previous)){initial=i;break;}
             if(initial==0 && HomeLibrary.valid(key))initial=i;
         }
-        if((previous.isEmpty() || (previous.equals(HomeLibrary.DESKTOP) && rail.getChildCount()==1)) && !shelf.titles.isEmpty())initial=shelf.big?2:1;
+        if((previous.isEmpty() || (previous.equals(HomeLibrary.DESKTOP) && rail.getChildCount()==1)) && !library.titles.isEmpty())initial=library.big?2:1;
         selected=initial;
         int epoch=++version;
         feature(entries.get(selected));
-        if(slide!=null)slide.cancel();
-        rail.removeAllViews();
+        shelf.reset();
         for(int i=0;i<entries.size();i++) {
             final int index=i;
             HomeLibrary.Entry e=entries.get(i);
             Card card=new Card(e);
             card.setOnFocusChangeListener((v,has)->{if(has)select(index);});
-            card.setOnClickListener(v->{
+            MenuFeedback.click(card,()->{
                 select(index);
                 activate();
             });
             card.setSelected(i==selected);
-            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(large,d(117));
-            lp.rightMargin=step-large;
-            rail.addView(card,lp);
+            shelf.addCard(card);
             if(!e.cover.isEmpty())worker.execute(()->{
                 if(epoch!=version)return;
                 Bitmap small=load(e.cover,false);
@@ -197,14 +178,22 @@ final class GameLibraryPanel extends FrameLayout {
             });
         }
         describe();
-        position(false);
+        shelf.position(selected,false);
         if(focus)focusSelection();
-        rail.post(()->{if(epoch==version)position(false);});
+        int initialSelection=selected;
+        androidx.core.view.OneShotPreDrawListener.add(rail,()->{
+            if(epoch==version && initialSelection==selected)shelf.position(selected,false);
+        });
     }
     private Bitmap load(String tag,boolean large) {
         String key=tag+(large?"+":"-");
         Bitmap b=covers.get(key);
         if(b!=null)return b;
+        b=decode(activity,tag,large);
+        if(b!=null && b.getWidth()<=420 && b.getHeight()<=630)covers.put(key,b);
+        return b;
+    }
+    static Bitmap decode(android.content.Context activity,String tag,boolean large) {
         String path=HomeLibrary.file(activity,tag).getPath();
         BitmapFactory.Options o=new BitmapFactory.Options();
         o.inJustDecodeBounds=true;
@@ -213,34 +202,30 @@ final class GameLibraryPanel extends FrameLayout {
         if(large && (o.outWidth>o.outHeight*6 || o.outHeight>o.outWidth*3))return null;
         o.inJustDecodeBounds=false;
         o.inSampleSize=large?1:2;
-        b=BitmapFactory.decodeFile(path,o);
-        if(b!=null && b.getWidth()<=420 && b.getHeight()<=630)covers.put(key,b);
-        return b;
+        return BitmapFactory.decodeFile(path,o);
     }
     void focusSelection(){if(rail.getChildCount()>selected)rail.getChildAt(selected).requestFocusFromTouch();}
     private void describe() {
         if(entries.isEmpty())return;
         HomeLibrary.Entry e=entries.get(selected);
         boolean desktop=e.key.equals(HomeLibrary.DESKTOP), big=e.key.equals(HomeLibrary.BIG);
-        badge.setText(e.source);
-        captionTitle.setText(e.title);
-        source.setText((online?"Online":"Offline")+(recent.indexOf(e.key)==0?"   |   Last played":""));
+        shelf.caption(e.source,e.title);
+        source.setTextColor(online?0xff9ff2cb:SOFT);
+        source.setText((online?"●   Online":"●   Offline")+(recent.indexOf(e.key)==0?"   |   Last played":""));
         title.setText(e.title);
-        boolean bind=needsBinding();
+        boolean bind=needsBinding() && !"Checking Companion…".equals(note);
         bindPc.setVisibility(bind && online?VISIBLE:GONE);
         pc.setMaxWidth(d(bind?160:300));
         boolean wake=!online && HostExtras.saved(activity,peer);
-        hint.setText(!online?(wake?"Wake this computer first.":"Refresh Computers when your PC is online."):
+        hint.setCompoundDrawablesRelative(null,null,null,null);
+        boolean stats=online && !bind && note.isEmpty() && !desktop && !big;
+        if(stats){hint.setShadowLayer(0,0,0,0);streamInfo(hint,settings);}
+        else hint.setShadowLayer(d(5),0,1,Color.BLACK);
+        if(!stats)hint.setText(!online?(wake?"Wake this computer first.":"Refresh Computers when your PC is online."):
                 bind?"Confirm this PC for games in your existing Companion pairing.":
                 !note.isEmpty()?note:desktop?"Connect without launching a game.":
-                big?"Open Steam’s controller interface on this PC.":
-                streamSummary());
+                "Open Steam’s controller interface on this PC.");
         play.setText(!online?(wake?"Wake PC":"Computers"):desktop?"Connect":big?"Open Steam":"Play Game");
-    }
-    private String streamSummary(){
-        int height=settings.configResolutionY(),fps=settings.configRefreshRate();
-        return (height==0?"Match client":height+"p")+"    ·    "+(fps>0?fps+" Hz":"Auto refresh rate")
-                +"    ·    "+(settings.decoderCompatibility()?"Software decoding":"Hardware decoding");
     }
     private boolean needsBinding() {
         return DualSenseLink.permitted(activity,peer) && !HomeLibrary.bound(activity,peer);
@@ -257,40 +242,19 @@ final class GameLibraryPanel extends FrameLayout {
             rail.getChildAt(selected).setSelected(false);
             selected=index;
             rail.getChildAt(selected).setSelected(true);
-            describe();enter(hero,direction);appear(caption);
-            feature(entries.get(index));
+            describe();revealDetails(hero,direction);
+            shelf.position(selected,true);
+            cancelReveal();
+            wall.drift(direction);
+            postDelayed(reveal,180);
         }
-        position(true);
     }
-    private void position(boolean animate) {
-        if(slide!=null)slide.cancel();
-        int target=selected*step,start=scroll.getScrollX();
-        float[] sizes=new float[rail.getChildCount()];
-        for(int n=0;n<sizes.length;n++)sizes[n]=rail.getChildAt(n).getScaleX();
-        if(!animate) {arrange(sizes,1f,target);return;}
-        slide=android.animation.ValueAnimator.ofFloat(0f,1f);
-        slide.setDuration(210);
-        slide.setInterpolator(new android.view.animation.DecelerateInterpolator());
-        slide.addUpdateListener(anim->{
-            float t=(float)anim.getAnimatedValue();
-            arrange(sizes,t,Math.round(start+(target-start)*t));
-        });
-        slide.start();
-    }
-    private void arrange(float[] sizes,float t,int offset) {
-        float extra=0f;
-        for(int n=0;n<sizes.length;n++) {
-            View card=rail.getChildAt(n);
-            float target=n==selected?1f:(float)small/large;
-            float scale=sizes[n]+(target-sizes[n])*t;
-            card.setScaleX(scale);card.setScaleY(scale);
-            card.setTranslationX(extra);
-            extra+=scale*large-small;
-        }
-        scroll.scrollTo(offset,0);
-        caption.setTranslationX(selected*step-scroll.getScrollX());
+    void arrive(int direction) {
+        glide(shelf,direction);
+        revealDetails(hero,direction);
     }
     private void feature(HomeLibrary.Entry entry) {
+        removeCallbacks(reveal);
         int request=++artRequest;
         if(covered || !active || !settings.gameArtwork()){wall.clear();return;}
         if(entry.cover.isEmpty() && entry.hero.isEmpty()){wall.show(entry.key,null);return;}
@@ -318,6 +282,44 @@ final class GameLibraryPanel extends FrameLayout {
         }
         return false;
     }
+    /** Small, deterministic cover for games with no library art. Drawn once per display list. */
+    private final class Cover extends View {
+        private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.DITHER_FLAG);
+        private final Path hills=new Path();
+        private final Shader sky, sun, shade;
+        private final float x,y,r;
+        private final int seed;
+        Cover(int seed) {
+            super(activity);
+            this.seed=seed;
+            Random random=new Random(seed);
+            int[] dyes={0xff47bffa,0xff9587ff,0xff19ddca,0xffff674e,0xffffa44e,0xfffc69bc,0xff9cc8f9};
+            int dye=dyes[Math.floorMod(seed,dyes.length)];
+            int dark=androidx.core.graphics.ColorUtils.blendARGB(0xff080c22,dye,.22f);
+            x=15+70*random.nextFloat();y=49+26*random.nextFloat();r=20+26*random.nextFloat();
+            sky=new RadialGradient(x,y,105,new int[]{0xffffefdb,dye,dark,0xff090e22},
+                    new float[]{0,.31f,.8f,1},Shader.TileMode.CLAMP);
+            sun=new LinearGradient(x,y-r,x,y+r,0xfff9f8ff,dye,Shader.TileMode.CLAMP);
+            shade=new LinearGradient(0,62,0,139,0x00101526,0xee070d1b,Shader.TileMode.CLAMP);
+            for(int i=0;i<3;i++){
+                float base=55+i*22;
+                float slope=random.nextBoolean()?24:-24;
+                hills.moveTo(0,base+slope);
+                hills.cubicTo(47,base-slope,69,base+slope,100,base-slope);
+                hills.lineTo(100,150);hills.lineTo(0,150);hills.close();
+            }
+        }
+        @Override protected void onDraw(Canvas c) {
+            c.save();c.scale(getWidth()/100f,getHeight()/150f);
+            p.setShader(sky);c.drawRect(0,0,100,150,p);
+            p.setShader(sun);c.drawCircle(x,y,r,p);p.setShader(null);
+            p.setColor(0xa0ffffff);
+            for(int i=0;i<14;i++)c.drawCircle(Math.floorMod(seed+37*i,100),Math.floorMod(seed+23*i,49),.52f,p);
+            p.setColor(0xaf0a142a);c.drawPath(hills,p);
+            p.setShader(shade);c.drawRect(0,0,100,150,p);
+            p.setShader(null);c.restore();
+        }
+    }
     class Card extends FrameLayout {
         final ImageView image;
         final LinearLayout fallback;
@@ -337,7 +339,8 @@ final class GameLibraryPanel extends FrameLayout {
             addView(content,F,F);
             fallback=new LinearLayout(activity);
             fallback.setOrientation(LinearLayout.VERTICAL);
-            fallback.setGravity(Gravity.CENTER);
+            fallback.setGravity(shortcut?Gravity.CENTER:Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
+            if(!shortcut && e.cover.isEmpty())content.addView(new Cover(e.key.hashCode()),F,F);
             ImageView icon=new ImageView(activity);
             icon.setImageResource(e.key.equals(HomeLibrary.DESKTOP)?R.drawable.ic_console_display:R.drawable.ic_console_pad);
             icon.setColorFilter(WHITE);
@@ -350,6 +353,7 @@ final class GameLibraryPanel extends FrameLayout {
                 }
                 TextView mono=label(initials.toString().toUpperCase(Locale.ROOT),34,0xf0ffffff);
                 mono.setGravity(Gravity.CENTER);
+                mono.setShadowLayer(d(5),0,d(1),0xaa030812);
                 mono.setTypeface(Typeface.create("sans-serif-black",Typeface.ITALIC));
                 mono.setLetterSpacing(-.04f);
                 mono.setSingleLine();
@@ -358,33 +362,25 @@ final class GameLibraryPanel extends FrameLayout {
             TextView text=label(e.key.equals(HomeLibrary.BIG)?"Big Picture":e.title,13,WHITE);
             text.setGravity(Gravity.CENTER);text.setMaxLines(2);text.setEllipsize(TextUtils.TruncateAt.END);
             text.setAutoSizeTextTypeUniformWithConfiguration(d(9),d(13),1,android.util.TypedValue.COMPLEX_UNIT_PX);
-            text.setPadding(d(4),d(6),d(4),0);
+            text.setPadding(d(5),0,d(5),d(7));
             if(!shortcut)fallback.addView(text,F,d(38));
             content.addView(fallback,F,F);
             image=new ImageView(activity);
             image.setScaleType(ImageView.ScaleType.CENTER_CROP);
             content.addView(image,F,F);
-            setPivotX(0);setPivotY(0);
-            setScaleX((float)small/large);setScaleY((float)small/large);
         }
-        final Paint line=new Paint(Paint.ANTI_ALIAS_FLAG);
-        @Override public void setSelected(boolean value) {
-            super.setSelected(value);invalidate();
+        final HomeRail.Edge edge=new HomeRail.Edge();
+        @Override protected void drawableStateChanged() {
+            super.drawableStateChanged();
+            if(isFocused() && isSelected())edge.light();
+            invalidate();
         }
         @Override protected void dispatchDraw(Canvas c) {
             super.dispatchDraw(c);
-            if(!isSelected())return;
-            line.setStyle(Paint.Style.STROKE);
-            line.setStrokeWidth(d(1.6f));
-            if(isFocused()){
-                line.setColor((accent&0xffffff)|0x66000000);
-                line.setStrokeWidth(d(4f));
-                c.drawRoundRect(-d(2),-d(2),getWidth()+d(2),getHeight()+d(2),d(14),d(14),line);
-                line.setStrokeWidth(d(1.6f));
+            if(isSelected()) {
+                int gap=d(2.5f);
+                edge.draw(c,this,-gap,-gap,getWidth()+gap,getHeight()+gap,d(14),accent);
             }
-            line.setColor(isFocused()?0xfff4f7ff:0x99ffffff);
-            int edge=d(2.5f);
-            c.drawRoundRect(-edge,-edge,getWidth()+edge,getHeight()+edge,d(14),d(14),line);
         }
     }
 }

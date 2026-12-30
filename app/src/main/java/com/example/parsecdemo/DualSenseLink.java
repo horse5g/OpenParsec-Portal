@@ -281,8 +281,15 @@ final class DualSenseLink {
                             if(event==1) {
                                 HostExtras.remember(settings,streamPeer,socket.getInetAddress(),extras.catalog.mac);
                                 notifyUi(true,"Game library updated",null);
-                            } else if(event==4 || event==5)
-                                notifyUi(true,event==4?"Launch requested":"Could not launch this game",null);
+                            } else if(event>=4 && event<=8) {
+                                notifyUi(true,switch(event) {
+                                    case 4 -> "Launch requested";
+                                    case 6 -> "Steam is updating. Waiting for the game to be ready…";
+                                    case 7 -> "Still updating. Check Steam Downloads and try again.";
+                                    case 8 -> "Game running";
+                                    default -> "Could not launch this game";
+                                },null);
+                            }
                             continue;
                         }
                         int state=DualSenseReports.attachment(frame);

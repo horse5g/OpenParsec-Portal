@@ -42,11 +42,17 @@ public final class DualSenseActivity extends Activity {
         page.setGravity(Gravity.CENTER);
         page.setPadding(dp(30),dp(18),dp(30),dp(18));
         root.addView(page,-1,-2);
-        TextView back = text(page, "‹  Back", 18, 0xffa4daff);
+        LinearLayout header=new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        page.addView(header,-1,dp(44));
+        TextView back = text(header, "‹  Back", 18, 0xffa4daff);
+        back.setLayoutParams(new LinearLayout.LayoutParams(dp(105),-2));
+        header.addView(new android.widget.Space(this),new LinearLayout.LayoutParams(0,1,1));
+        header.addView(new ConsoleStatus(this),-2,-2);
         back.setGravity(Gravity.START);
         ConsoleUi.interactive(back);
         back.setBackground(ConsoleUi.states(this,0,12));
-        back.setOnClickListener(v -> finish());
+        MenuFeedback.click(back,this::finish);
         text(page, "DualSense passthrough", 26, 0xffffffff);
         address = text(page, "", 19, 0xffa4daff);
         text(page, "Open OpenParsec Companion on your PC, then start a stream on the same private network.", 15, 0xffc8ddf3);
@@ -73,7 +79,7 @@ public final class DualSenseActivity extends Activity {
         page.addView(discover,-2,dp(50));
         LinearLayout buttons = new LinearLayout(this);
         action = new Button(this);
-        action.setOnClickListener(v -> {
+        MenuFeedback.click(action,() -> {
             if (!pairing) pair();
             else if (code.length() > 0) {
                 link.confirm();
@@ -86,7 +92,7 @@ public final class DualSenseActivity extends Activity {
         forget = new Button(this);
         forget.setText("Forget PC");style(forget,false);
         buttons.addView(new Space(this),dp(12),1);
-        forget.setOnClickListener(v -> {
+        MenuFeedback.click(forget,() -> {
             HostExtras.forget(prefs);
             SharedPreferences.Editor change=prefs.edit().remove("host").remove("peer").remove("enabled");
             HomeLibrary.reset(change);
@@ -99,6 +105,10 @@ public final class DualSenseActivity extends Activity {
         scene.addView(root,-1,-1); setContentView(scene); ConsoleUi.appear(page);
     }
 
+    @Override public boolean dispatchKeyEvent(android.view.KeyEvent event){
+        MenuFeedback.key(this,event);
+        return super.dispatchKeyEvent(event);
+    }
     private void style(Button b,boolean primary) {
         b.setAllCaps(false);
         b.setTextColor(primary?ConsoleUi.INK:ConsoleUi.WHITE);

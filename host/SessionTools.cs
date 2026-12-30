@@ -21,7 +21,7 @@ sealed class SessionTools {
         int position;
         long nextLaunch;
         int launching;
-        byte status;
+        int status;
 
         static string? WakeAddress(IPAddress local) {
             if(!local.GetAddressBytes().AsSpan().IsPrivateV4())return null;
@@ -48,9 +48,8 @@ sealed class SessionTools {
                 Volatile.Write(ref current,snapshot);
             }
             if(payload==null) {
-                byte result=Volatile.Read(ref status);
+                byte result=(byte)Interlocked.Exchange(ref status,0);
                 if(result==0)return null;
-                Volatile.Write(ref status,(byte)0);
                 var message=new byte[23];"OPX"u8.CopyTo(message.AsSpan(1));message[4]=result;
                 return message;
             }
@@ -74,18 +73,24 @@ sealed class SessionTools {
             return input[8]<snapshot.Games.Length?snapshot.Games[input[8]]:null;
         }
         internal void Request(byte[] report,CancellationToken token) {
+            var allowed=Volatile.Read(ref current);
             if(Environment.TickCount64<nextLaunch || Resolve(report) is not Game game ||
                     Interlocked.Exchange(ref launching,1)!=0)return;
             nextLaunch=Environment.TickCount64+3000;
-            var allowed=Volatile.Read(ref current);
-            _=Task.Run(()=>{
+            bool Active()=>!token.IsCancellationRequested && ReferenceEquals(allowed,owner.grant);
+            void Report(byte value)=>Interlocked.Exchange(ref status,value);
+            _=Task.Run(async()=>{
                 try {
-                    if(!token.IsCancellationRequested && allowed==owner.grant) {
+                    if(!Active())return;
+                    if(!test && game.Source=="Steam" && game.Id!="bigpicture") {
+                        Report(await SteamLaunch.Start(game,()=>Report(SteamLaunch.Waiting),Active,token));
+                    } else {
                         if(!test)game.Launch();
                         else Console.WriteLine("Test game selection received.");
-                        Volatile.Write(ref status,(byte)4);
+                        Report(SteamLaunch.Requested);
                     }
-                } catch(Exception) {Volatile.Write(ref status,(byte)5);}
+                } catch(OperationCanceledException) when(token.IsCancellationRequested) {}
+                catch(Exception) {Report(SteamLaunch.Failed);}
                 finally {Volatile.Write(ref launching,0);}
             });
         }

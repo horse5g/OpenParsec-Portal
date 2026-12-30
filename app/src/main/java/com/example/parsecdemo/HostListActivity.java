@@ -28,26 +28,26 @@ public class HostListActivity extends AppCompatActivity {
     private FrameLayout root, settingsOverlay;
     private FlowBackdrop backdrop;
     private LinearLayout layout, footer, lounge, rail, hero, people, top;
-    private HorizontalScrollView shelf;
+    private HomeRail shelf;
     private ScrollView social;
     private TextView computers, friends, state, name, detail, action, count;
-    private TextView more, battery;
-    private int batteryPercent;
-    private final android.content.BroadcastReceiver power=new android.content.BroadcastReceiver() {
-        @Override public void onReceive(Context context,Intent intent) {
-            int level=intent.getIntExtra(BatteryManager.EXTRA_LEVEL,-1);
-            int scale=intent.getIntExtra(BatteryManager.EXTRA_SCALE,0);
-            if(level<0 || scale<=0) return;
-            int percent=Math.round(100f*level/scale);
-            boolean charging=intent.getIntExtra(BatteryManager.EXTRA_PLUGGED,0)!=0;
-            batteryPercent=percent;
-            battery.setText(percent+"%");
-            battery.setContentDescription("Battery "+percent+"%"+(charging?", plugged in":""));
-            battery.setTextColor(charging?0xff8ef2c2:percent<=15?0xffffae99:WHITE);
-            battery.invalidate();
+    private TextView more;
+    private View sweep;
+    private boolean resting;
+    private final Runnable idleTimer=this::rest;
+    private void rest(){
+        if(foreground && settingsOverlay==null && Sheet.current(this)==null && hasWindowFocus() && settings.idleFade()
+                && !getSystemService(android.view.accessibility.AccessibilityManager.class).isEnabled()){
+            resting=true;
+            quiet(footer,true);
+            if(section==COMPUTERS && selected<hosts.size() && hosts.get(selected).online && !hosts.get(selected).peerId.isEmpty()){
+                quiet(detail,true);quiet(state,true);
+            }
+            if(section==GAMES)games.idle(true);
         }
-    };
+    }
     private ImageView refresh;
+    private final Map<String,Integer> pcColors=new HashMap<>();
     private final ArrayList<Tile> tiles=new ArrayList<>();
     private List<ParsecApi.Host> hosts=Collections.emptyList();
     private boolean socialOpen, loadedFriends, busy, loadingFriends;
@@ -77,6 +77,19 @@ public class HostListActivity extends AppCompatActivity {
                 l.getOrientation()==LinearLayout.VERTICAL?d(size):1);
     }
     private void spacer(LinearLayout l) { l.addView(new Space(this),new LinearLayout.LayoutParams(0,0,1)); }
+    private void shoulder(int code) {
+        View icon=new KbmButtonIcon(this,code);
+        icon.setAlpha(.62f);
+        top.addView(icon,d(24),d(24));
+    }
+    private ImageView topButton(int res,String label,Runnable action) {
+        // The rail and header use the screen's proportions, even on high-density displays.
+        ImageView v=icon(this,res,0,label,action);
+        int p=d(11);
+        v.setPadding(p,p,p,p);
+        top.addView(v,d(44),d(44));
+        return v;
+    }
     private TextView tab(String title,int page) {
         TextView v=new TextView(this);
         v.setShadowLayer(d(3),0,d(1),0x99000000);
@@ -84,7 +97,8 @@ public class HostListActivity extends AppCompatActivity {
         v.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,d(19));
         v.setGravity(Gravity.CENTER);
         interactive(v); v.setBackground(states(this,0,10));
-        v.setOnClickListener(b->switchTab(page));
+        v.setSoundEffectsEnabled(false);
+        v.setOnClickListener(b->{MenuFeedback.play(this,MenuFeedback.Cue.PAGE);switchTab(page);});
         top.addView(v,d(page==COMPUTERS?128:page==GAMES?89:96),d(44));
         return v;
     }
@@ -95,97 +109,74 @@ public class HostListActivity extends AppCompatActivity {
         settings=new Settings(this);
         android.util.DisplayMetrics m=getResources().getDisplayMetrics();
         unit=Math.min(m.heightPixels/590f,m.widthPixels/670f);
-        side=(int)(m.widthPixels*.066f);
+        side=Math.round(m.widthPixels*.09f);
         root=scene(this,false);
         backdrop=(FlowBackdrop)root.getChildAt(0);
         layout=column();
+        sweep=new View(this);
+        sweep.setVisibility(View.INVISIBLE);
+        sweep.setBackground(new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{0x00e4f2ff,0x15e4f2ff,0x00e4f2ff}));
+        root.addView(sweep,m.widthPixels/2,F);
         root.addView(layout,F,F);
         gap(layout,11);
         top=row();
         int inset=Math.min(d(50),Math.round(m.widthPixels*.048f));
         top.setPadding(inset-d(33),0,inset,0);
-        top.addView(new KbmButtonIcon(this,KbmButtonIcon.L1),d(28),d(28));
+        shoulder(KbmButtonIcon.L1);
         gap(top,5);
         computers=tab("Computers",COMPUTERS);
         gap(top,14); gamesTab=tab("Games",GAMES);
         gap(top,14); friends=tab("Friends",FRIENDS);
         gap(top,5);
-        top.addView(new KbmButtonIcon(this,KbmButtonIcon.R1),d(28),d(28));
+        shoulder(KbmButtonIcon.R1);
         spacer(top);
-        refresh=icon(this,R.drawable.ic_refresh,10,"Refresh",this::reload);
-        top.addView(refresh,d(44),d(44)); gap(top,10);
-        top.addView(icon(this,R.drawable.ic_settings,10,"Settings",()->openSettings(0)),d(44),d(44));
+        refresh=topButton(R.drawable.ic_refresh,"Refresh",this::reload);
         gap(top,10);
-        top.addView(icon(this,R.drawable.ic_logout,11,"Log out",this::confirmLogout),d(44),d(44));
-        if(m.widthPixels>=d(950)) {
-            gap(top,14);
-            View divider=new View(this);
-            divider.setBackgroundColor(0x55ffffff);
-            top.addView(divider,d(1),d(22));
-            gap(top,24);
-            battery=new TextView(this) {
-                final android.graphics.Paint paint=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-                @Override protected void onDraw(android.graphics.Canvas canvas) {
-                    super.onDraw(canvas);
-                    float y=getHeight()/2f;
-                    paint.setColor(getCurrentTextColor());
-                    paint.setStyle(android.graphics.Paint.Style.STROKE);
-                    paint.setStrokeWidth(d(1.5f));
-                    canvas.drawRoundRect(d(1),y-d(6),d(23),y+d(6),d(2),d(2),paint);
-                    paint.setStyle(android.graphics.Paint.Style.FILL);
-                    canvas.drawRect(d(25),y-d(2),d(27),y+d(2),paint);
-                    canvas.drawRect(d(4),y-d(3),d(4)+d(16)*batteryPercent/100f,y+d(3),paint);
-                }
-            };
-            battery.setPadding(d(35),0,0,0);
-            battery.setGravity(Gravity.CENTER_VERTICAL);
-            battery.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,d(16));
-            top.addView(battery,W,d(44));
+        topButton(R.drawable.ic_settings,"Settings",()->openSettings(0));
+        gap(top,10);
+        topButton(R.drawable.ic_logout,"Log out",this::confirmLogout);
+        if(m.widthPixels>=d(850)){
+            gap(top,18);
+            top.addView(new ConsoleStatus(this,Math.min(unit,m.density)),W,d(44));
         }
-        gap(top,22);
-        TextClock clock=new TextClock(this);
-        clock.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,d(19));
-        clock.setTypeface(Typeface.create("sans-serif-light",0));
-        clock.setTextColor(WHITE); clock.setFormat12Hour("h:mm a"); clock.setFormat24Hour("HH:mm");
-        if(m.widthPixels>=d(765))top.addView(clock,W,W);
         layout.addView(top,F,d(46));
         FrameLayout body=new FrameLayout(this);
         layout.addView(body,new LinearLayout.LayoutParams(F,0,1));
         lounge=column(); body.addView(lounge,F,F);
-        gap(lounge,16);
-        shelf=new HorizontalScrollView(this);
-        shelf.setHorizontalScrollBarEnabled(false); shelf.setClipToPadding(false); shelf.setFocusable(false);
-        shelf.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        rail=row(); rail.setPadding(side-d(5),0,side,0); shelf.addView(rail,W,F);
-        lounge.addView(shelf,F,d(123));
+        shelf=new HomeRail(this,unit,side,false);
+        rail=shelf.row;
+        lounge.addView(shelf,F,shelf.railHeight());
         spacer(lounge);
         hero=column(); hero.setPadding(side,0,side,0);
         state=label("",15,SOFT);
         state.setLetterSpacing(.045f);
         hero.addView(state,W,d(27));
-        name=label("",50,WHITE); name.setSingleLine(); name.setEllipsize(TextUtils.TruncateAt.END);
+        name=label("",43,WHITE); name.setSingleLine(); name.setEllipsize(TextUtils.TruncateAt.END);
         name.setTypeface(Typeface.create("sans-serif-light",0));
-        name.setAutoSizeTextTypeUniformWithConfiguration(d(22),d(50),2,android.util.TypedValue.COMPLEX_UNIT_PX);
+        name.setAutoSizeTextTypeUniformWithConfiguration(d(22),d(43),2,android.util.TypedValue.COMPLEX_UNIT_PX);
         name.setShadowLayer(d(8),0,d(2),0x66000614);
-        hero.addView(name,Math.min(m.widthPixels-side*2,d(656)),d(74));
+        hero.addView(name,Math.min(m.widthPixels-side*2,d(656)),d(65));
         detail=label("",16,0xffd3dff2); detail.setMaxLines(2);
         hero.addView(detail,Math.min(m.widthPixels-side*2,d(620)),d(40));
-        gap(hero,24);
+        gap(hero,21);
         LinearLayout buttons=row();
         action=pill(this,"Connect",()->{if(primary!=null) primary.run();});
         action.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,d(17));
-        buttons.addView(action,d(205),d(50)); gap(buttons,15);
+        homeButton(action);
+        buttons.addView(action,d(202),d(46)); gap(buttons,12);
         more=label("•••",15,WHITE);
         more.setGravity(Gravity.CENTER);
         more.setLetterSpacing(.1f);
         more.setContentDescription("Computer details");
         interactive(more);
-        more.setOnClickListener(v->hostDetails());
+        MenuFeedback.click(more,this::hostDetails);
         more.setBackground(states(this,0x32ffffff,50));
-        buttons.addView(more,d(50),d(50)); hero.addView(buttons,F,d(54));
+        buttons.addView(more,d(46),d(46)); hero.addView(buttons,F,d(51));
         lounge.addView(hero,F,W);
-        spacer(lounge);
-        games=new GameLibraryPanel(this,backdrop,unit,Math.round(m.widthPixels*.09f),new GameLibraryPanel.Actions(){
+        gap(lounge,85);
+        games=new GameLibraryPanel(this,backdrop,unit,side,new GameLibraryPanel.Actions(){
             public void computers(){switchTab(COMPUTERS);}
             public void bind(){bindLibrary();}
             public void start(String key) {
@@ -203,7 +194,7 @@ public class HostListActivity extends AppCompatActivity {
         body.addView(games,F,F);
         social=new ScrollView(this); social.setVisibility(View.GONE);
         social.setVerticalScrollBarEnabled(false);
-        people=column(); people.setPadding(side,d(36),side,d(26));
+        people=column(); people.setPadding(side,d(36),side,d(70));
         social.addView(people,F,W); body.addView(social,F,F);
         footer=row(); footer.setPadding(side,0,side,d(16));
         ImageView logo=icon(this,R.drawable.parsec_logo,0,"OpenParsec",null);
@@ -218,8 +209,10 @@ public class HostListActivity extends AppCompatActivity {
         }
         footer.addView(controlHint(this,"Select",KbmButtonIcon.CROSS));
         footer.addView(controlHint(this,"Back",KbmButtonIcon.CIRCLE));
-        layout.addView(footer,F,d(56));
+        logo.setAlpha(.84f);
+        body.addView(footer,new FrameLayout.LayoutParams(F,d(56),Gravity.BOTTOM));
         setContentView(root);
+        intro(top);appear(footer);glide(shelf,1);
         styleTabs();
         getOnBackPressedDispatcher().addCallback(this,new androidx.activity.OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
@@ -227,7 +220,7 @@ public class HostListActivity extends AppCompatActivity {
                 else if(settingsOverlay!=null) closeSettings();
                 else if(section!=COMPUTERS) switchTab(COMPUTERS);
                 else if(!tiles.isEmpty() && !tiles.get(selected).isFocused()) tiles.get(selected).requestFocusFromTouch();
-                else finish();
+                else {finish();overridePendingTransition(android.R.anim.fade_in,android.R.anim.fade_out);}
             }
         });
         if(sessionId!=null && !sessionId.isEmpty()) loadHosts();
@@ -238,7 +231,8 @@ public class HostListActivity extends AppCompatActivity {
         TextView[] tabs={computers,gamesTab,friends};
         for(int i=0;i<tabs.length;i++) {
             tabs[i].invalidate();
-            tabs[i].setTextColor(section==i?WHITE:0xaaffffff);
+            tabs[i].setTextColor(WHITE);
+            tabs[i].animate().alpha(section==i?1:.66f).setDuration(190).start();
             tabs[i].setTypeface(Typeface.create(section==i?"sans-serif-medium":"sans-serif-light",0));
         }
     }
@@ -249,13 +243,17 @@ public class HostListActivity extends AppCompatActivity {
         }
         if(page==GAMES && selected>=hosts.size())select(0);
         int direction=Integer.compare(page,section);
+        if(direction!=0)leavePage(socialOpen?social:section==GAMES?games:lounge,direction);
         section=page;
         socialOpen=page==FRIENDS;
         styleTabs();
-        lounge.setVisibility(page==COMPUTERS?View.VISIBLE:View.GONE);
-        social.setVisibility(socialOpen?View.VISIBLE:View.GONE);
-        footer.setVisibility(page==GAMES?View.GONE:View.VISIBLE);
-        games.setVisibility(page==GAMES?View.VISIBLE:View.GONE);
+        View incoming=socialOpen?social:page==GAMES?games:lounge;
+        incoming.clearAnimation();
+        incoming.setVisibility(View.VISIBLE);
+        if(page==GAMES)leavePage(footer,1);
+        else if(footer.getVisibility()!=View.VISIBLE) {
+            footer.clearAnimation();footer.setVisibility(View.VISIBLE);appear(footer);
+        }
         games.setActive(page==GAMES);
         if(socialOpen) {
             backdrop.tone(.88f);
@@ -270,7 +268,21 @@ public class HostListActivity extends AppCompatActivity {
             present();
             computerCount();
         }
-        enter(socialOpen?social:page==GAMES?games:lounge,direction);
+        if(direction!=0){
+            backdrop.shift(direction);
+            if(settings.menuMotion() && android.animation.ValueAnimator.areAnimatorsEnabled()){
+                sweep.animate().cancel();
+                sweep.setVisibility(View.VISIBLE);
+                int distance=direction*root.getWidth()*2;
+                sweep.setTranslationX(-distance);
+                sweep.animate().translationX(distance).setDuration(710)
+                        .setInterpolator(new android.view.animation.LinearInterpolator())
+                        .withEndAction(()->sweep.setVisibility(View.INVISIBLE)).start();
+            }
+            if(socialOpen)enter(social,direction);
+            else if(page==GAMES)games.arrive(direction);
+            else {glide(shelf,direction);revealDetails(hero,direction);}
+        }
     }
     private void computerCount(){
         count.setText(hosts.isEmpty()?"":hosts.size()+(hosts.size()==1?" computer":" computers"));
@@ -303,7 +315,8 @@ public class HostListActivity extends AppCompatActivity {
         checkedOnline=h.online;
         shelfData=HomeLibrary.cached(this,id);
         libraryNote="";
-        if(!HomeLibrary.bound(this,id)) {
+        String candidate=HomeLibrary.candidate(this,h,hosts);
+        if(!HomeLibrary.bound(this,id) && candidate.isEmpty()) {
             libraryNote="Share games from OpenParsec Companion on your PC.";
             return;
         }
@@ -317,9 +330,15 @@ public class HostListActivity extends AppCompatActivity {
             if(section==GAMES)renderGames(settingsOverlay==null && Sheet.current(this)==null && games.railFocused());
             else if(section==COMPUTERS)present();
         };
-        sync=new HomeLibrary(this,id,result->{
+        sync=new HomeLibrary(this,id,candidate,result->{
             sync=null;
-            if(result==null)update.done(null);
+            if(result==null) {
+                if(HomeLibrary.bound(this,id))update.done(null);
+                else if(foreground && checkedPeer.equals(id)){
+                    libraryNote="Confirm this PC to link the shared library.";
+                    if(section==GAMES)renderGames(games.railFocused());
+                }
+            }
         },update,games::artReady);
     }
     private void renderGames(boolean focus) {
@@ -331,31 +350,33 @@ public class HostListActivity extends AppCompatActivity {
     }
     private void addTile(int type,int index,boolean live,String title) {
         int pos=tiles.size();
-        Tile tile=new Tile(this,type,index,live);
+        int color=type==PC?pcColors.computeIfAbsent(hosts.get(index).peerId,key->pcColors.size()):index;
+        Tile tile=new Tile(this,type,color,live);
         tile.accent=settings.palette().light;
         tile.setContentDescription(title);
         tile.setOnFocusChangeListener((v,f)->{if(f) select(pos);});
-        tile.setOnClickListener(v->{
+        MenuFeedback.click(tile,()->{
             boolean activate=pos==selected;
             if(!activate) { select(pos); tile.requestFocusFromTouch(); }
-            if(type==PC) promote(hosts.get(pos));
+            if(type==PC) {
+                promote(hosts.get(pos));
+                if(!activate && sync==null && !libraryNote.isEmpty())refreshLibrary(true);
+            }
             if(activate && primary!=null) primary.run();
         });
-        rail.addView(tile,d(111),d(111));
+        shelf.addCard(tile);
         tiles.add(tile);
     }
     private void select(int index) {
         if(index<0 || index>=tiles.size()) return;
         if(index!=selected) {
             int direction=Integer.compare(index,selected);
-            tiles.get(selected).mark(false,true);
+            tiles.get(selected).setSelected(false);
             selected=index;
-            tiles.get(index).mark(true,true);
-            present(); enter(hero,direction);
+            tiles.get(index).setSelected(true);
+            shelf.position(index,true);
+            present();revealDetails(hero,direction);
         }
-        Tile t=tiles.get(index);
-        if(t.getLeft()<shelf.getScrollX()+side || t.getRight()>shelf.getScrollX()+shelf.getWidth()-side)
-            shelf.smoothScrollTo(Math.max(0,t.getLeft()-side+d(5)),0);
     }
     private String title(ParsecApi.Host h) { return h.name.isEmpty()?"Unnamed PC":h.name; }
 
@@ -363,8 +384,25 @@ public class HostListActivity extends AppCompatActivity {
         if(TextUtils.isEmpty(host.peerId)) return;
         settings.touchPeer(host.peerId);
         if(selected!=0) {
+            // Capture visual positions, including any move interrupted by a second tap.
+            Map<String,HomeRail.Pose> previous=new HashMap<>();
+            if(section==COMPUTERS && rail.isLaidOut() && android.animation.ValueAnimator.areAnimatorsEnabled()){
+                for(int i=0;i<hosts.size();i++)
+                    previous.put(hosts.get(i).peerId,shelf.pose(tiles.get(i)));
+            }
             showHosts(hosts);
-            shelf.scrollTo(0,0);
+            if(previous.isEmpty())return;
+            Tile promoted=tiles.get(0);
+            androidx.core.view.OneShotPreDrawListener.add(rail,()->{
+                if(section!=COMPUTERS || selected!=0 || promoted!=tiles.get(0))return;
+                for(int i=0;i<hosts.size();i++){
+                    HomeRail.Pose pose=previous.get(hosts.get(i).peerId);
+                    if(pose!=null)shelf.restore(i,pose);
+                }
+                shelf.position(0,true);
+                android.animation.ObjectAnimator.ofFloat(promoted,View.TRANSLATION_Y,0,-d(4),0)
+                        .setDuration(330).start();
+            });
         }
     }
 
@@ -377,23 +415,25 @@ public class HostListActivity extends AppCompatActivity {
             return rank<0?recent.size():rank;
         }).thenComparing(h->!h.online));
         selected=0;
-        rail.removeAllViews(); tiles.clear();
+        shelf.reset();tiles.clear();
         for(int i=0;i<hosts.size();i++) {
             ParsecApi.Host h=hosts.get(i);
             if(h.peerId.equals(previous)) selected=i;
             addTile(PC,i,h.online,title(h)+(h.online?", online":", offline"));
         }
         if(hosts.isEmpty()) addTile(RETRY,0,false,"Refresh computers");
-        gap(rail,16);
-        View line=new View(this); line.setBackgroundColor(0x42ffffff);rail.addView(line,d(1),d(57));
-        gap(rail,16);
         addTile(PAD,0,false,"Test controller");
         addTile(LINK,0,false,"DualSense passthrough");
         addTile(GRAPHICS,0,false,"Stream settings");
-        tiles.get(selected).mark(true,false);
+        Tile chosen=tiles.get(selected);
+        chosen.setSelected(true);
+        shelf.position(selected,false);
+        androidx.core.view.OneShotPreDrawListener.add(rail,()->{
+            if(tiles.get(selected)==chosen)shelf.position(selected,false);
+        });
         if(section==GAMES && hosts.isEmpty())switchTab(COMPUTERS);
         if(section==COMPUTERS) {
-            present(); appear(hero);
+            present();revealDetails(hero,0);
             if(settingsOverlay==null && Sheet.current(this)==null) {
                 Tile target=tiles.get(selected);
                 target.requestFocusFromTouch();
@@ -413,7 +453,7 @@ public class HostListActivity extends AppCompatActivity {
         if(tiles.isEmpty()||section!=COMPUTERS) return;
         Tile t=tiles.get(selected);
         backdrop.tone(t.kind==LINK?.15f:t.kind==GRAPHICS?1f:t.kind==PAD?.58f:
-                t.kind==PC && selected%3!=0?.6f:0);
+                t.kind==PC && t.variant%3!=0?.6f:0);
         more.setVisibility(t.kind==PC?View.VISIBLE:View.GONE);
         detail.setCompoundDrawablesRelative(null,null,null,null);
         state.setTextColor(SOFT);
@@ -424,12 +464,8 @@ public class HostListActivity extends AppCompatActivity {
                 state.setTextColor(ready?0xff8ef2c2:SOFT);
                 state.setText(ready?"●   Online":h.online?"●   Unavailable":"●   Offline");
                 name.setText(title(h));
-                if(ready) leading(detail,R.drawable.ic_console_display,19,BLUE,10);
-                int fps=settings.configRefreshRate(),height=settings.configResolutionY();
-                detail.setText(ready?(height==0?"Match client":height+"p")+"    ·    "+
-                    (fps>0?fps+" Hz":"Auto refresh rate")+"    ·    "+
-                    (settings.decoderCompatibility()?"Software decoding":"Hardware decoding"):
-                    "Check that Parsec is running on this computer.");
+                if(ready)streamInfo(detail,settings);
+                else detail.setText("Check that Parsec is running on this computer.");
                 boolean canWake=!h.online && HostExtras.saved(this,h.peerId);
                 if(canWake)detail.setText("Send a wake request over your local network.");
                 refreshLibrary(false);
@@ -460,6 +496,7 @@ public class HostListActivity extends AppCompatActivity {
                 detail.setText(busy?"":error!=null?"Check your network connection and try again.":"Sign in to Parsec on your PC and enable hosting.");
                 action.setText("Refresh"); primary=this::loadHosts;
         }
+        shelf.caption(t.kind==PC?"PC":"",name.getText().toString());
         action.setEnabled(!busy || t.kind!=RETRY); action.setAlpha(action.isEnabled()?1:.5f);
     }
     private long lastWake=-10000;
@@ -504,7 +541,7 @@ public class HostListActivity extends AppCompatActivity {
         gap(body,8);
         TextView close=label("Close",16,WHITE);
         close.setGravity(Gravity.CENTER); close.setBackground(states(this,0x16ffffff,34));
-        interactive(close);close.setOnClickListener(v->dialog.dismiss());
+        interactive(close);MenuFeedback.click(close,dialog::dismiss);
         body.addView(close,F,d(46));
         dialog.show(body,d(410),edit);
     }
@@ -591,17 +628,23 @@ public class HostListActivity extends AppCompatActivity {
         }.execute();
     }
 
-    @Override protected void onStart() {
-        super.onStart();
-        if(battery!=null) registerReceiver(power,new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+    @Override public void onUserInteraction(){
+        super.onUserInteraction();
+        resetIdle();
     }
-    @Override protected void onStop() {
-        if(battery!=null) unregisterReceiver(power);
-        super.onStop();
+    private void resetIdle(){
+        if(root==null || !foreground)return;
+        root.removeCallbacks(idleTimer);
+        if(resting){
+            resting=false;
+            quiet(footer,false);quiet(state,false);quiet(detail,false);
+            games.idle(false);
+        }
+        if(settingsOverlay==null)root.postDelayed(idleTimer,8000);
     }
     @Override protected void onResume() {
         super.onResume();
-        foreground=true;
+        foreground=true;resetIdle();
         refreshTheme();
         checkedPeer="";
         refreshLibrary(true);
@@ -610,6 +653,7 @@ public class HostListActivity extends AppCompatActivity {
     }
     @Override protected void onPause() {
         foreground=false;
+        if(root!=null)root.removeCallbacks(idleTimer);
         cancelSync();
         super.onPause();
     }
@@ -620,9 +664,12 @@ public class HostListActivity extends AppCompatActivity {
     }
     @Override public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
-        if(focus) immersive(this);
+        if(focus){immersive(this);resetIdle();}
     }
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
+        // Home handles most controller keys before Activity.dispatchKeyEvent can report them.
+        if(e.getAction()==KeyEvent.ACTION_DOWN)resetIdle();
+        MenuFeedback.key(this,e);
         if(Sheet.handle(this,e))return true;
         int k=e.getKeyCode();
         boolean down=e.getAction()==KeyEvent.ACTION_DOWN;
@@ -678,17 +725,17 @@ public class HostListActivity extends AppCompatActivity {
         if(settingsOverlay!=null) return;
         beforeSettings=getCurrentFocus();
         settingsOverlay=SettingsPanel.build(this,settings,this::closeSettings,section);
-        layout.setVisibility(View.INVISIBLE);
+        leavePage(layout,1);
         games.hideBackground();backdrop.setVisibility(View.VISIBLE);
         root.addView(settingsOverlay,F,F);
     }
     private void closeSettings() {
         if(settingsOverlay==null)return;
-        root.removeView(settingsOverlay);settingsOverlay=null;
-        layout.setVisibility(View.VISIBLE);present();
+        depart(root,settingsOverlay);settingsOverlay=null;
+        layout.clearAnimation();layout.setVisibility(View.VISIBLE);present();
         refreshTheme();
-        games.restoreBackground();
-        appear(layout);
+        games.restoreBackground();resetIdle();
+        enter(layout,-1);
         if(beforeSettings!=null && beforeSettings.isShown()) beforeSettings.requestFocusFromTouch();
         else if(section==GAMES) games.focusSelection();
         else if(!socialOpen && !tiles.isEmpty()) tiles.get(selected).requestFocusFromTouch();
@@ -702,7 +749,9 @@ public class HostListActivity extends AppCompatActivity {
         i.putExtra(EXTRA_PEER_ID, h.peerId);
         i.putExtra(EXTRA_HOST_NAME, h.name);
         if(key!=null)i.putExtra(EXTRA_GAME,key);
-        startActivity(i);
+        games.offerArt(h.peerId,key);
+        startActivity(i,android.app.ActivityOptions.makeCustomAnimation(this,
+                R.anim.stream_enter,android.R.anim.fade_out).toBundle());
     }
 
     private void confirmLogout() {

@@ -42,11 +42,11 @@ final class HostExtras {
     }
     byte[] take() {return pending.getAndSet(null);}
 
-    // 1 = catalog received, 4/5 = launch acknowledgement.
+    // 1 = catalog received, 4–8 = launch status.
     int receive(byte[] frame) {
         if(frame.length!=23 || frame[0]!=0 || frame[1]!='O' || frame[2]!='P' || frame[3]!='X')return 0;
         int flag=frame[4], n=frame[5];
-        if(flag==4 || flag==5)return flag;
+        if(flag>=4 && flag<=8 && n==0)return flag;
         if((flag&1)!=0)data=new ByteArrayOutputStream();
         if(flag<0 || flag>3 || n<=0 || n>17 || data==null || data.size()+n>32768){data=null;return 0;}
         data.write(frame,6,n);

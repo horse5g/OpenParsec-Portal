@@ -36,7 +36,24 @@ public class ConsoleTest {
         b.recycle();
     }
     private <T extends android.app.Activity> T launch(Class<T> type) {
-        return type.cast(i.startActivitySync(new Intent(i.getTargetContext(),type).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
+        T activity=type.cast(i.startActivitySync(new Intent(i.getTargetContext(),type).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
+        // A cold emulator can resume an activity before its window accepts input.
+        long until=SystemClock.uptimeMillis()+4500;
+        while(!activity.hasWindowFocus() && SystemClock.uptimeMillis()<until)SystemClock.sleep(25);
+        assertTrue("window ready for input",activity.hasWindowFocus());
+        return activity;
+    }
+    private void checkSheetFocus(android.app.Activity a,String label) throws Exception {
+        ConsoleUi.Sheet sheet=ConsoleUi.Sheet.current(a);
+        assertNotNull(sheet);
+        CountDownLatch ready=new CountDownLatch(1);
+        i.runOnMainSync(()->sheet.postOnAnimation(ready::countDown));
+        assertTrue("sheet first frame",ready.await(3,TimeUnit.SECONDS));
+        i.runOnMainSync(()->{
+            View target=find(sheet,label);
+            assertNotNull(target);
+            assertSame(target,sheet.findFocus());
+        });
     }
     @Test public void gamesHome() throws Exception {
         android.content.Context c=i.getTargetContext();
@@ -90,6 +107,17 @@ public class ConsoleTest {
             i.waitForIdleSync();
             assertEquals("pc",intent.get().getStringExtra(HostListActivity.EXTRA_PEER_ID));
             assertEquals(next,intent.get().getStringExtra(HostListActivity.EXTRA_GAME));
+            // Consume the same one-shot launch art as the real session without opening a client.
+            ConnectionScene[] scenes=new ConnectionScene[1];
+            i.runOnMainSync(()->{
+                ConnectionScene scene=new ConnectionScene(a,"pc","Studio PC",next);
+                scenes[0]=scene;
+                ((ViewGroup)a.findViewById(android.R.id.content)).addView(scene,-1,-1);
+                assertNotNull(find(scene,"OpenParsec"));
+                assertNotNull(find(scene,"Studio PC"));
+            });
+            shot(a,"connect37");
+            i.runOnMainSync(()->((ViewGroup)scenes[0].getParent()).removeView(scenes[0]));
             i.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT);
             shot(a,"steam32");
             i.sendKeyDownUpSync(KeyEvent.KEYCODE_BUTTON_A);
@@ -117,6 +145,165 @@ public class ConsoleTest {
             prefs.edit().clear().commit();
             new Settings(c).clearSession();
             image.delete();backdrop.delete();
+        }
+    }
+
+    private void press(int key) {
+        i.sendKeyDownUpSync(key);
+        i.waitForIdleSync();
+    }
+    @Test public void idleWake() {
+        HostListActivity a=launch(HostListActivity.class);
+        Settings settings=new Settings(a);
+        boolean previous=settings.idleFade();
+        try {
+            settings.idleFade(true);
+            i.runOnMainSync(()->{
+                a.showHosts(Collections.singletonList(new ParsecApi.Host("test","Studio PC","",true)));
+                a.onUserInteraction();
+            });
+            View footer=(View)find(a.getWindow().getDecorView(),"OpenParsec").getParent();
+            SystemClock.sleep(9100);
+            i.runOnMainSync(()->assertTrue("dimmed after inactivity",footer.getAlpha()<.4f));
+            press(KeyEvent.KEYCODE_DPAD_RIGHT);
+            SystemClock.sleep(350);
+            i.runOnMainSync(()->assertEquals(1,footer.getAlpha(),.01f));
+        } finally {
+            settings.idleFade(previous);
+            i.runOnMainSync(a::finish);
+        }
+    }
+
+    @Test public void firstFrameTransition() {
+        HostListActivity a=launch(HostListActivity.class);
+        java.util.concurrent.atomic.AtomicLong count=new java.util.concurrent.atomic.AtomicLong(9);
+        ConnectionScene[] fixture=new ConnectionScene[1];
+        try {
+            i.runOnMainSync(()->{
+                ConnectionScene scene=new ConnectionScene(a,"fixture","Studio PC",null);
+                fixture[0]=scene;
+                ((ViewGroup)a.findViewById(android.R.id.content)).addView(scene,-1,-1);
+                scene.revealWhenReady(count::get,9);
+            });
+            ConnectionScene scene=fixture[0];
+            SystemClock.sleep(300);
+            i.runOnMainSync(()->{assertTrue(scene.isShown());count.incrementAndGet();});
+            SystemClock.sleep(500);
+            i.runOnMainSync(()->{
+                assertFalse(scene.isShown());
+                assertEquals(0,scene.getChildCount());
+                scene.showStatus("Reconnecting…");
+                scene.revealWhenReady(count::get,10);
+                scene.showStatus("Waiting for network…");
+                count.incrementAndGet();
+            });
+            SystemClock.sleep(420);
+            i.runOnMainSync(()->{
+                assertTrue(scene.isShown());
+                assertNotNull(find(scene,"Waiting for network…"));
+                scene.revealWhenReady(count::get,11);
+            });
+            SystemClock.sleep(2000);
+            i.runOnMainSync(()->assertFalse(scene.isShown()));
+        } finally {i.runOnMainSync(a::finish);}
+    }
+
+    @Test public void appearanceFeedback() throws Exception {
+        HostListActivity a=launch(HostListActivity.class);
+        View root=a.getWindow().getDecorView();
+        Settings s=new Settings(a);
+        int volume=s.menuVolume();
+        boolean enabled=s.menuSounds(),particles=s.artParticles(),fade=s.idleFade();
+        try {
+            i.runOnMainSync(()->{
+                a.showHosts(Collections.singletonList(new ParsecApi.Host("test","Studio PC","",true)));
+                find(root,"Settings").performClick();
+                find(root,"Appearance").performClick();
+            });
+            i.waitForIdleSync();
+            i.runOnMainSync(()->{
+                for(String name:new String[]{"Navigation sounds","Particles over artwork","Fade idle controls"})
+                    ((View)find(root,name).getParent()).performClick();
+                assertEquals(!enabled,s.menuSounds());
+                assertEquals(!particles,s.artParticles());
+                assertEquals(!fade,s.idleFade());
+                ViewGroup row=(ViewGroup)find(root,"Menu volume").getParent();
+                assertTrue(row.getChildAt(1).requestFocusFromTouch());
+            });
+            i.waitForIdleSync();
+            assertTrue(a.getCurrentFocus() instanceof com.google.android.material.slider.Slider);
+            press(volume>=100?KeyEvent.KEYCODE_DPAD_LEFT:KeyEvent.KEYCODE_DPAD_RIGHT);
+            assertEquals(volume>=100?99:volume+1,s.menuVolume());
+            shot(a,"volume37");
+            assertTrue(a.getCurrentFocus() instanceof com.google.android.material.slider.Slider);
+            android.graphics.Rect bounds=new android.graphics.Rect();
+            i.runOnMainSync(()->assertTrue(a.getCurrentFocus().getGlobalVisibleRect(bounds)));
+            assertEquals(a.getCurrentFocus().getHeight(),bounds.height(),2);
+        } finally {
+            s.menuSounds(enabled);s.artParticles(particles);s.idleFade(fade);s.menuVolume(volume);
+            i.runOnMainSync(a::finish);
+        }
+    }
+
+    @Test public void settingsNavigation() throws Exception {
+        HostListActivity a=launch(HostListActivity.class);
+        View root=a.getWindow().getDecorView();
+        Settings prefs=new Settings(a);
+        int resolution=prefs.resolutionIndex();
+        float scale=prefs.cursorScale();
+        MenuTheme original=prefs.palette();
+        try {
+            i.runOnMainSync(()->{
+                a.showHosts(Collections.singletonList(new ParsecApi.Host("settings","Studio PC","",true)));
+                find(root,"Settings").performClick();
+            });
+            shot(a,"controller36");
+            assertEquals("Controller",((TextView)a.getCurrentFocus()).getText().toString());
+            press(KeyEvent.KEYCODE_BUTTON_R1);
+            press(KeyEvent.KEYCODE_BUTTON_R1);
+            press(KeyEvent.KEYCODE_DPAD_RIGHT);
+            assertSame(find(root,"Host Resolution").getParent(),a.getCurrentFocus());
+            shot(a,"display36");
+            press(KeyEvent.KEYCODE_BUTTON_A);
+            shot(a,"picker36");
+            assertNotNull(ConsoleUi.Sheet.current(a));
+            press(KeyEvent.KEYCODE_DPAD_DOWN);
+            press(KeyEvent.KEYCODE_BUTTON_B);
+            assertNull(ConsoleUi.Sheet.current(a));
+            assertEquals(resolution,prefs.resolutionIndex());
+            assertSame(find(root,"Host Resolution").getParent(),a.getCurrentFocus());
+            press(KeyEvent.KEYCODE_DPAD_DOWN);
+            press(KeyEvent.KEYCODE_DPAD_LEFT);
+            assertEquals("Graphics",((TextView)a.getCurrentFocus()).getText().toString());
+            press(KeyEvent.KEYCODE_BUTTON_A);
+            assertSame(find(root,"Host Refresh Rate").getParent(),a.getCurrentFocus());
+            for(int n=0;n<6;n++)press(KeyEvent.KEYCODE_DPAD_DOWN);
+            shot(a,"stats36");
+            assertSame(find(root,"Detailed Performance Stats").getParent(),a.getCurrentFocus());
+            press(KeyEvent.KEYCODE_BUTTON_L1);
+            press(KeyEvent.KEYCODE_DPAD_RIGHT);
+            press(KeyEvent.KEYCODE_DPAD_DOWN);
+            press(KeyEvent.KEYCODE_DPAD_DOWN);
+            assertTrue(a.getCurrentFocus() instanceof com.google.android.material.slider.Slider);
+            press(scale==4?KeyEvent.KEYCODE_DPAD_LEFT:KeyEvent.KEYCODE_DPAD_RIGHT);
+            assertEquals(scale+(scale==4?-.1f:.1f),prefs.cursorScale(),.001f);
+            shot(a,"mouse36");
+            press(KeyEvent.KEYCODE_BUTTON_R1);
+            press(KeyEvent.KEYCODE_BUTTON_R1);
+            press(KeyEvent.KEYCODE_DPAD_RIGHT);
+            assertEquals(original.label,a.getCurrentFocus().getContentDescription());
+            press(original==MenuTheme.GRAPHITE?KeyEvent.KEYCODE_DPAD_LEFT:KeyEvent.KEYCODE_DPAD_RIGHT);
+            assertEquals(original,prefs.palette());
+            shot(a,"theme36");
+            press(KeyEvent.KEYCODE_BUTTON_A);
+            assertNotEquals(original,prefs.palette());
+            press(KeyEvent.KEYCODE_BUTTON_R1);
+            shot(a,"stream36");
+            press(KeyEvent.KEYCODE_BUTTON_B);
+            assertNull(find(root,"Close"));
+        } finally {
+            prefs.resolutionIndex(resolution);prefs.cursorScale(scale);prefs.palette(original);
+            i.runOnMainSync(a::finish);
         }
     }
 
@@ -166,7 +353,7 @@ public class ConsoleTest {
             shot(a,"home");
             i.runOnMainSync(()->find(root,"Computer details").performClick());
             i.waitForIdleSync();
-            assertNotNull(ConsoleUi.Sheet.current(a));
+            checkSheetFocus(a,"Stream settings");
             i.sendKeyDownUpSync(KeyEvent.KEYCODE_BUTTON_A);
             i.waitForIdleSync();
             assertNull(ConsoleUi.Sheet.current(a));
@@ -194,7 +381,7 @@ public class ConsoleTest {
             assertNotNull(find(root,"Host Resolution"));
             i.runOnMainSync(()->{
                 if(find(root,"Close")!=null) find(root,"Close").performClick();
-                a.showHosts(Arrays.asList(pc,new ParsecApi.Host("two","Atlas","",true),new ParsecApi.Host("three","Laptop","",false)));
+                a.showHosts(Arrays.asList(pc,new ParsecApi.Host("atlas","Atlas","",true),new ParsecApi.Host("laptop","Laptop","",false)));
             });
             i.waitForIdleSync();
             i.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT);
@@ -210,6 +397,78 @@ public class ConsoleTest {
             SystemClock.sleep(300);
             assertNull(find(root,"Close"));
         } finally {i.runOnMainSync(a::finish);}
+    }
+    @Test public void homeNavigation() throws Exception {
+        HostListActivity a=launch(HostListActivity.class);
+        View root=a.getWindow().getDecorView();
+        try {
+            List<ParsecApi.Host> hosts=new ArrayList<>();
+            for(int n=0;n<14;n++)hosts.add(new ParsecApi.Host("node"+n,"Node "+n,"",true));
+            i.runOnMainSync(()->a.showHosts(hosts));
+            i.waitForIdleSync();
+            i.runOnMainSync(()->{
+                for(int n=1;n<14;n++)find(root,"Node "+n+", online").requestFocusFromTouch();
+            });
+            SystemClock.sleep(480);
+            assertAnchor(a,"Node 13, online");
+            i.runOnMainSync(()->{
+                for(int n=0;n<3;n++){
+                    find(root,"Games").performClick();
+                    find(root,"Computers").performClick();
+                }
+            });
+            SystemClock.sleep(580);
+            assertAnchor(a,"Node 13, online");
+            i.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN);
+            assertSame(find(root,"Connect"),a.getCurrentFocus());
+            i.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP);
+            assertAnchor(a,"Node 13, online");
+        } finally {i.runOnMainSync(a::finish);}
+    }
+    private void assertAnchor(HostListActivity a,String name) {
+        i.runOnMainSync(()->{
+            View selected=a.getCurrentFocus();
+            assertNotNull(selected);
+            assertTrue(selected.isShown());
+            assertEquals(name,selected.getContentDescription());
+            assertEquals(1,selected.getScaleX(),.01f);
+            int[] xy=new int[2];selected.getLocationOnScreen(xy);
+            float width=a.getWindow().getDecorView().getWidth();
+            assertEquals(width*.09f,xy[0]+selected.getWidth()*.05f,3);
+        });
+    }
+    @Test public void promoteWithMotion() throws Exception {
+        HostListActivity a=launch(HostListActivity.class);
+        Settings prefs=new Settings(a);
+        View root=a.getWindow().getDecorView();
+        try {
+            i.runOnMainSync(()->{
+                prefs.clearSession();
+                a.showHosts(Arrays.asList(new ParsecApi.Host("one","Desktop","",true),
+                        new ParsecApi.Host("two","Studio","",true),new ParsecApi.Host("three","Travel","",false)));
+            });
+            i.waitForIdleSync();
+            SystemClock.sleep(650);
+            java.util.concurrent.atomic.AtomicBoolean moving=new java.util.concurrent.atomic.AtomicBoolean();
+            int[] color={-1};
+            i.runOnMainSync(()->{
+                ConsoleUi.Tile tile=(ConsoleUi.Tile)find(root,"Studio, online");
+                color[0]=tile.variant;
+                tile.performClick();
+                View promoted=find(root,"Studio, online");
+                androidx.core.view.OneShotPreDrawListener.add(promoted,()->
+                        moving.set(promoted.getTranslationX()>0));
+            });
+            shot(a,"promoted34");
+            if(android.animation.ValueAnimator.areAnimatorsEnabled())assertTrue("no tile movement",moving.get());
+            i.runOnMainSync(()->{
+                ConsoleUi.Tile promoted=(ConsoleUi.Tile)find(root,"Studio, online");
+                assertTrue(promoted.isSelected());
+                assertEquals(color[0],promoted.variant);
+                assertEquals(0,promoted.getTranslationX(),1);
+                assertSame(promoted,((ViewGroup)promoted.getParent()).getChildAt(0));
+            });
+        } finally {i.runOnMainSync(()->{prefs.clearSession();a.finish();});}
     }
     @Test public void recentComputers() throws Exception {
         HostListActivity a=launch(HostListActivity.class);
@@ -247,7 +506,7 @@ public class ConsoleTest {
             shot(a,"login");
             i.runOnMainSync(()->find(a.getWindow().getDecorView(),"Sign in").performClick());
             SystemClock.sleep(300);
-            assertNotNull(ConsoleUi.Sheet.current(a));
+            checkSheetFocus(a,"OK");
             i.sendKeyDownUpSync(KeyEvent.KEYCODE_BUTTON_A);
             SystemClock.sleep(300);
             assertNull(ConsoleUi.Sheet.current(a));

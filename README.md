@@ -2,7 +2,7 @@
 
 An unofficial Android client for streaming a Parsec host to a **PlayStation Portal**. This fork of [OpenParsec for Android](https://github.com/nomadsgalaxy/OpenParsec) adds support for the Portal’s built-in controls, wired audio and optional DualSense adaptive triggers.
 
-**Current source** · `0.2.1-portal.33` · Android ARM64 · `com.psportal.openparsec`
+**Current source** · `0.2.1-portal.37` · Android ARM64 · `com.psportal.openparsec`
 
 You’ll need a Portal that can already install Android apps and a PC set up as a Parsec host. The project includes the Android client and an optional Windows x64 helper. Portal Tools is a separate companion app.
 
@@ -43,29 +43,59 @@ to browse categories on the left and change their options on the right.
 
 ## Customize the home screen
 
+Use L1 and R1 to switch tabs. Left and right move through your PCs or
+games, keeping the selected tile near the left edge. Press down for the
+actions and up to return to the same tile. Games without cover art get
+a colorful tile based on their library ID.
+
+In Settings, L1 and R1 change categories. Right or Cross enters a category,
+and Left from a regular row returns to the categories. Left and right adjust a
+focused slider or preview a theme. Cross saves a previewed color. Circle
+dismisses a picker without changing its value or closes Settings.
+
 Open **Settings → Appearance** and choose Ocean, Aurora, Iris, Rose, Ember,
 Glacier or Graphite. The preview updates immediately. Use **Background
-motion** to freeze the waves and particles. Turn off **Game artwork as
+motion** to freeze the waves, particles and game artwork zoom. Turn off **Game artwork as
 background** to keep the abstract theme behind your game covers. These
 choices stay on this device and do not change the Windows helper theme
 or the video stream.
 
+Artwork changes after a 180 ms pause so you can scroll quickly. The launch
+screen carries your selected artwork into the connection and fades away on
+the first new video frame, with a 1.5 second fallback after connection.
+The home screen shows requested display settings and decoder preference.
+Check performance stats during a stream for live measurements.
+
+Under **Appearance**, **Particles over artwork** is off by default and requires
+both artwork and motion. **Fade idle controls** dims secondary text and
+controller hints after eight seconds. **Navigation sounds** starts on at
+32% menu volume. Change **Menu volume** or disable these sounds without
+changing stream audio or device volume.
+
 ## Launch from Games
 
-Use the .33 app and matching Windows helper. On the gaming PC, turn on
+Use the .37 app with the .34 Windows helper or later. On the gaming PC, turn on
 **Enable companion features → Display, audio and games → Game library**.
 Discover or add titles, select the games you want, enable sharing and
 save. Leave the helper running. Keep **Built-in controller** and
 **Use in games** on. First-time users should connect once to pair.
 
 1. Highlight your computer in **Computers**. Choose **Browse games** or
-   press R1 for **Games**. With older manual pairings, select **Link library**
-   once on the correct PC. Square refreshes the library.
+   press R1 for **Games**. The Portal checks the paired helper automatically.
+   Older manual pairings can also link automatically when exactly one PC
+   matches the Windows computer name. If the names differ or more than one
+   PC matches, use **Link library** on the correct PC. Square refreshes the list.
 2. Pick **Desktop** to connect normally, **Big Picture** for Steam's
    controller interface, or select a game. The PC button returns to Computers.
 3. Cross or a tap connects the stream and requests the approved title once
    the live Companion link is ready. If sharing was revoked, the desktop
    stays open. Reconnecting will not replay the launch.
+
+If Companion detects a Steam game update at launch, it waits up to 15
+minutes while the session and permission stay active. Once Steam reports
+the game ready for several checks, Companion requests it once more if it
+hasn't started. Check Steam on the desktop if an update stalls or requires
+input. Reconnecting does not resume an earlier request.
 
 Desktop and Big Picture stay pinned. Games launched through the Portal
 appear most recent first, followed by other games alphabetically. The
@@ -187,7 +217,7 @@ Standard input and automatic headphone selection work without the Windows helper
 This mode needs a Windows x64 host, a private LAN and a compatible Portal with read/write access to `/dev/dualsense`. The helper uses [libVIIPER](https://github.com/DualSenseClient/VIIPER/tree/v1.0.1) and the [usbip-win2 driver](https://github.com/vadimgrn/usbip-win2/releases/tag/v.0.9.8.1).
 
 1. Open **OpenParsec Companion** (`PortalDualSense.exe`) on the Windows 10/11 x64 gaming PC. See the [driver and setup guide](host/README.txt). Existing pairings carry over.
-2. With the helper visible, start a stream from OpenParsec Portal .33 on the same private network. The Portal offers pairing during the first two minutes.
+2. With the helper visible, start a stream from OpenParsec Portal on the same private network. The Portal offers pairing during the first two minutes.
 3. Click **Pair Portal** on Windows. Compare the three groups of characters and tap **Codes match** on the Portal only if identical. Future sessions reconnect automatically.
 
 Close or minimize to keep the helper in the tray. Click the controller icon to

@@ -9,19 +9,34 @@ import android.widget.FrameLayout;
 final class GameBackdrop extends FrameLayout {
     private Layer front,back;
     private final View ambient;
+    private final Dust dust;
+    private int direction;
     private String current="";
     GameBackdrop(Context c,View ambient) {
         super(c);
         this.ambient=ambient;
         addView(back=new Layer(c));
         addView(front=new Layer(c));
+        addView(dust=new Dust(c));
         setVisibility(GONE);
     }
+    Bitmap current(String hero,String cover){
+        return !current.isEmpty() && (current.equals(hero) || current.equals(cover))?front.image:null;
+    }
+    void drift(int step) {
+        direction=step;
+        if(front.image!=null && motion())front.move(-step*.011f*getWidth(),1.032f,370);
+    }
+    private boolean motion(){
+        return new Settings(getContext()).menuMotion() && android.animation.ValueAnimator.areAnimatorsEnabled();
+    }
     void clear() {
+        direction=0;
+        dust.setVisibility(GONE);
         current="";
         ambient.setVisibility(VISIBLE);
         for(Layer v:new Layer[]{front,back}) {
-            v.animate().cancel();
+            v.stop();
             v.setAlpha(0);
             v.image=null;
             v.invalidate();
@@ -33,28 +48,40 @@ final class GameBackdrop extends FrameLayout {
             if(current.isEmpty())return;
             current="";
             ambient.setVisibility(VISIBLE);
-            front.animate().cancel();
-            back.animate().cancel();
+            front.stop();
+            back.stop();
             back.animate().alpha(0f).setDuration(300).start();
             front.animate().alpha(0f).setDuration(300).withEndAction(this::clear).start();
             return;
         }
-        if(current.equals(key))return;
+        if(current.equals(key)){
+            if(motion())front.move(0,1,650);
+            direction=0;
+            return;
+        }
         current=key;
         setVisibility(VISIBLE);
-        front.animate().cancel();
-        back.animate().cancel();
+        front.stop();
+        back.stop();
         // During fast repeats, replace the less visible layer.
         if(front.getAlpha()>=.5f || back.image==null) {
             Layer previous=front;front=back;back=previous;
         }
         front.bringToFront();
+        dust.bringToFront();
         front.setAlpha(0f);
-        front.tint=new Settings(getContext()).palette().deep;
+        Settings settings=new Settings(getContext());
+        front.tint=settings.palette().deep;
+        boolean move=motion();
+        dust.setVisibility(move && settings.artParticles()?VISIBLE:GONE);
+        front.setTranslationX(move?direction*.012f*getWidth():0);
+        direction=0;
+        front.setScaleX(move?1.045f:1);front.setScaleY(move?1.045f:1);
+        if(move)front.move(0,1,1350);
         front.image=image;
         front.invalidate();
-        if(back.image!=null)back.setAlpha(1f);
-        front.animate().alpha(1f).setDuration(380).withEndAction(()->{
+        if(back.image!=null && !ambient.isShown())back.setAlpha(1f);
+        front.animate().alpha(1f).setDuration(430).withEndAction(()->{
             // Stop the ambient particle animation while a painting covers it.
             if(isShown())ambient.setVisibility(INVISIBLE);
             back.setAlpha(0f);
@@ -62,7 +89,44 @@ final class GameBackdrop extends FrameLayout {
             back.invalidate();
         }).start();
     }
-    private static final class Layer extends View {
+    // Draw only when art is visible and the user explicitly enables this layer.
+    private static final class Dust extends View {
+        private final Paint fleck=new Paint(Paint.ANTI_ALIAS_FLAG);
+        Dust(Context c){super(c);setVisibility(GONE);}
+        @Override protected void onDraw(Canvas c) {
+            if(!isShown() || !hasWindowFocus() || !android.animation.ValueAnimator.areAnimatorsEnabled())return;
+            double time=android.os.SystemClock.uptimeMillis()*.001;
+            float w=getWidth(),h=getHeight();
+            for(int i=0;i<34;i++){
+                double t=(i*.617+time*(.018+.003*(i%4)))%1;
+                float x=(float)(w*((i*.38197)%1+.018*Math.sin(time*.38+i)));
+                fleck.setColor(0xffe9f4ff);
+                fleck.setAlpha((int)((50+17*(i%5))*Math.sin(t*Math.PI)));
+                c.drawCircle(x,(float)(h*(1-t)),h*(.00085f+.00047f*(i%4)),fleck);
+            }
+            postInvalidateDelayed(50);
+        }
+        @Override public void onWindowFocusChanged(boolean focused){
+            super.onWindowFocusChanged(focused);
+            if(focused)invalidate();
+        }
+    }
+    static final class Layer extends View {
+        void move(float x,float scale,int duration){
+            if(settle!=null)settle.cancel();
+            settle=android.animation.ObjectAnimator.ofPropertyValuesHolder(this,
+                    android.animation.PropertyValuesHolder.ofFloat(View.TRANSLATION_X,x),
+                    android.animation.PropertyValuesHolder.ofFloat(View.SCALE_X,scale),
+                    android.animation.PropertyValuesHolder.ofFloat(View.SCALE_Y,scale));
+            settle.setDuration(duration);
+            settle.setInterpolator(new android.view.animation.DecelerateInterpolator(1.75f));
+            settle.start();
+        }
+        android.animation.ObjectAnimator settle;
+        void stop() {
+            animate().cancel();
+            if(settle!=null){settle.cancel();settle=null;}
+        }
         Bitmap image;
         int tint;
         final Paint p=new Paint(Paint.FILTER_BITMAP_FLAG|Paint.DITHER_FLAG);
